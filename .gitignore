@@ -1,0 +1,28 @@
+# Secrets & environment config
+.env
+*.env.local
+backend/.env
+
+# Databases & caches
+*.db
+*.db-shm
+*.db-wal
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+pipeline/.venv/
+.pytest_cache/
+
+# Node / Expo / Android build outputs
+node_modules/
+.expo/
+dist/
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+mobile/android/.cxx/
+releases/*.apk
+*.jks

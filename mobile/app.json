@@ -1,0 +1,29 @@
+{
+  "expo": {
+    "name": "ArthaAI Research",
+    "slug": "artha-ai-research",
+    "version": "3.2.1",
+    "icon": "./assets/icon.png",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": false,
+    "splash": {
+      "backgroundColor": "#0B1016"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.arthaai.research"
+    },
+    "android": {
+      "package": "com.arthaai.research",
+      "versionCode": 6,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon.png",
+        "backgroundColor": "#0B1016"
+      },
+      "permissions": [
+        "INTERNET"
+      ]
+    }
+  }
+}

@@ -1,0 +1,102 @@
+[
+  {
+    "date": "2026-12-24",
+    "symbol": "COHANCE",
+    "cap_bucket": "SMALLCAP250",
+    "ic_score": 90.95,
+    "entry_price": 601.15,
+    "nifty_entry": 25280.4,
+    "target_1": 655.58,
+    "stop_loss": 523.0
+  },
+  {
+    "date": "2026-12-24",
+    "symbol": "KALYANKJIL",
+    "cap_bucket": "MIDCAP150",
+    "ic_score": 91.97,
+    "entry_price": 717.3,
+    "nifty_entry": 25280.4,
+    "target_1": 772.3,
+    "stop_loss": 624.05
+  },
+  {
+    "date": "2026-12-24",
+    "symbol": "FORCEMOT",
+    "cap_bucket": "SMALLCAP250",
+    "ic_score": 92.53,
+    "entry_price": 26525.0,
+    "nifty_entry": 25280.4,
+    "target_1": 28312.42,
+    "stop_loss": 23076.75
+  },
+  {
+    "date": "2026-12-24",
+    "symbol": "AEGISLOG",
+    "cap_bucket": "SMALLCAP250",
+    "ic_score": 92.76,
+    "entry_price": 1576.6,
+    "nifty_entry": 25280.4,
+    "target_1": 1699.8,
+    "stop_loss": 1371.64
+  },
+  {
+    "date": "2026-12-24",
+    "symbol": "NAVINFLUOR",
+    "cap_bucket": "SMALLCAP250",
+    "ic_score": 93.65,
+    "entry_price": 12005.0,
+    "nifty_entry": 25280.4,
+    "target_1": 12653.03,
+    "stop_loss": 10444.35
+  },
+  {
+    "date": "2026-12-24",
+    "symbol": "DIVISLAB",
+    "cap_bucket": "NEXT50",
+    "ic_score": 94.23,
+    "entry_price": 12929.0,
+    "nifty_entry": 25280.4,
+    "target_1": 13515.77,
+    "stop_loss": 11248.23
+  },
+  {
+    "date": "2026-12-24",
+    "symbol": "SANSERA",
+    "cap_bucket": "SMALLCAP250",
+    "ic_score": 94.65,
+    "entry_price": 5393.2,
+    "nifty_entry": 25280.4,
+    "target_1": 5743.6,
+    "stop_loss": 4692.08
+  },
+  {
+    "date": "2026-12-24",
+    "symbol": "LAURUSLABS",
+    "cap_bucket": "MIDCAP150",
+    "ic_score": 96.39,
+    "entry_price": 2916.0,
+    "nifty_entry": 25280.4,
+    "target_1": 3087.78,
+    "stop_loss": 2536.92
+  },
+  {
+    "date": "2026-12-24",
+    "symbol": "AETHER",
+    "cap_bucket": "SMALLCAP250",
+    "ic_score": 97.15,
+    "entry_price": 2084.8,
+    "nifty_entry": 25280.4,
+    "target_1": 2233.32,
+    "stop_loss": 1813.78
+  },
+  {
+    "date": "2026-12-24",
+    "symbol": "SAILIFE",
+    "cap_bucket": "SMALLCAP250",
+    "ic_score": 97.22,
+    "entry_price": 2250.6,
+    "nifty_entry": 25280.4,
+    "target_1": 2397.06,
+    "stop_loss": 1958.02
+  }
+]

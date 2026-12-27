@@ -1,0 +1,110 @@
+{
+  "generated_at": "2026-12-27T07:24:58.342526+00:00",
+  "universe_size": 484,
+  "range": "5y",
+  "ic_calibration": [
+    {
+      "factor": "prox_52w_high",
+      "ic_21d": 0.0254,
+      "ic_63d": 0.0535,
+      "t_stat_21d": 1.39,
+      "samples_21d": 48,
+      "positive_pct": 56.2,
+      "active": true,
+      "weight_suggested": 0.1894
+    },
+    {
+      "factor": "sma50_ratio",
+      "ic_21d": 0.0196,
+      "ic_63d": 0.0514,
+      "t_stat_21d": 1.24,
+      "samples_21d": 48,
+      "positive_pct": 58.3,
+      "active": true,
+      "weight_suggested": 0.1462
+    },
+    {
+      "factor": "sma200_ratio",
+      "ic_21d": 0.0228,
+      "ic_63d": 0.055,
+      "t_stat_21d": 1.24,
+      "samples_21d": 48,
+      "positive_pct": 64.6,
+      "active": true,
+      "weight_suggested": 0.1698
+    },
+    {
+      "factor": "ret_1m",
+      "ic_21d": 0.017,
+      "ic_63d": 0.0453,
+      "t_stat_21d": 1.14,
+      "samples_21d": 48,
+      "positive_pct": 54.2,
+      "active": true,
+      "weight_suggested": 0.127
+    },
+    {
+      "factor": "rel_vol_20d",
+      "ic_21d": 0.0107,
+      "ic_63d": -0.0111,
+      "t_stat_21d": 1.12,
+      "samples_21d": 48,
+      "positive_pct": 54.2,
+      "active": true,
+      "weight_suggested": 0.0795
+    },
+    {
+      "factor": "mom_6m_skip1m",
+      "ic_21d": 0.0153,
+      "ic_63d": 0.0235,
+      "t_stat_21d": 0.82,
+      "samples_21d": 48,
+      "positive_pct": 60.4,
+      "active": true,
+      "weight_suggested": 0.1137
+    },
+    {
+      "factor": "rsi_14",
+      "ic_21d": 0.011,
+      "ic_63d": 0.0456,
+      "t_stat_21d": 0.8,
+      "samples_21d": 48,
+      "positive_pct": 58.3,
+      "active": true,
+      "weight_suggested": 0.082
+    },
+    {
+      "factor": "ret_3m",
+      "ic_21d": 0.0124,
+      "ic_63d": 0.0296,
+      "t_stat_21d": 0.76,
+      "samples_21d": 48,
+      "positive_pct": 58.3,
+      "active": true,
+      "weight_suggested": 0.0924
+    },
+    {
+      "factor": "low_vol",
+      "ic_21d": -0.0144,
+      "ic_63d": -0.0393,
+      "t_stat_21d": -0.6,
+      "samples_21d": 48,
+      "positive_pct": 50.0,
+      "active": false,
+      "weight_suggested": 0.0
+    }
+  ],
+  "macro": {
+    "regime": "RISK_ON",
+    "india_vix": 12.65,
+    "usd_inr": 92.93,
+    "brent_usd": 87.94,
+    "us_10y_pct": 5.03,
+    "risk_notes": [
+      "Calm volatility regime (VIX 12.65).",
+      "High US 10Y yield (5.03%) \u2014 FII flow pressure risk.",
+      "USD/INR at \u20b992.93 \u2014 monitor importer vs IT/pharma tailwinds."
+    ],
+    "as_of": "2026-12-27"
+  }
+}

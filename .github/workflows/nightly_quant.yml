@@ -1,0 +1,44 @@
+name: ArthaAI Nightly Quant Pipeline
+
+on:
+  schedule:
+    # Mon-Fri at 11:45 UTC (5:15 PM IST, after NSE market close)
+    - cron: "45 11 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run-quant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: pipeline/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r pipeline/requirements.txt
+
+      - name: Run NIFTY 500 IC Calibration & Fundamental Enrichment
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+          ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: python pipeline/quant_pipeline.py --range 5y --enrich 35
+
+      - name: Commit updated snapshot, IC report & forward ledger
+        run: |
+          git config user.name "artha-ai-bot"
+          git config user.email "bot@artha-ai.local"
+          git add data/snapshot.json data/ic_report.json data/forward_ledger.json
+          git diff --cached --quiet || git commit -m "chore(data): nightly NIFTY 500 quant snapshot $(date -u +%Y-%m-%d)"
+          git push
