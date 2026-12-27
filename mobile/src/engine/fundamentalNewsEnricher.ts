@@ -5,6 +5,7 @@
 //   - Bearish/caution priority (prevents 'loss swells; revenue jumps' from firing Earnings Beat).
 //   - Aggressive boilerplate filtering (IEPF, ex-dividend, postal ballot, forecasts, estimates).
 //   - Per-category dedup + diminishing returns + conflict damping + honest [-5, +5] lexicon clamp.
+import { callGeminiApi, callOpenAiApi, callReplicateApi } from "./llmClient";
 import { LocalSettings } from "./localStore";
 
 export interface CompanyCatalystArticle {
@@ -43,6 +44,8 @@ export interface FundamentalEnrichment {
   nse_filing?: { period_end?: string; filing_date?: string; consolidated?: string; audited?: string; xbrl_url?: string } | null;
   llm_summary?: string | null;
   earnings_bias?: string | null;
+  llm_providers?: string[];
+  provider_agreement?: string | null;
 }
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -271,47 +274,72 @@ export async function enrichStockFundamentals(
 
   let llmSummary: string | null = null;
   let earningsBias: string | null = null;
+  const llmProviders: string[] = [];
+  let providerAgreement: string | null = null;
 
-  if (settings.llmApiKey.trim() && settings.llmProvider !== "none" && news.articles.length > 0) {
+  const hasGem = Boolean(settings.llmApiKey.trim() && settings.llmProvider === "gemini");
+  const hasOai = Boolean(settings.llmApiKey.trim() && settings.llmProvider === "openai");
+  const hasRep = Boolean(settings.replicateApiToken.trim() || (settings.llmProvider === "replicate" && settings.llmApiKey.trim()));
+  const hasAnyLlm = hasGem || hasOai || hasRep;
+
+  if (hasAnyLlm && news.articles.length > 0) {
+    const sys = "You are a disciplined Indian equity research analyst. Return ONLY valid JSON.";
     const prompt =
-      `Review ${symbol} (${companyName}) for an Indian equity investor.\n` +
+      `Review ${symbol} (${companyName}).\n` +
       `PUBLISHED FINANCIALS: ${JSON.stringify(fin)}\n` +
       `NEWS HEADLINES:\n${news.articles.map((a) => `- ${a.headline}`).join("\n")}\n\n` +
       'Return ONLY valid JSON: {"catalyst_delta": number (-10 to 10), "earnings_bias": "BEAT"|"INLINE"|"MISS"|"UNKNOWN", "summary": "2 concise sentences"}';
-    try {
-      let raw = "";
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 12000);
-      if (settings.llmProvider === "gemini") {
-        const m = settings.llmModel || "gemini-2.0-flash";
-        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(settings.llmApiKey.trim())}`, {
-          method: "POST",
-          signal: ctrl.signal,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.1 } }),
-        });
-        if (r.ok) raw = (await r.json()).candidates?.[0]?.content?.parts?.[0]?.text || "";
-      } else if (settings.llmProvider === "openai") {
-        const r = await fetch("https://api.openai.com/v1/chat/completions", {
-          method: "POST",
-          signal: ctrl.signal,
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${settings.llmApiKey.trim()}` },
-          body: JSON.stringify({ model: settings.llmModel || "gpt-4o-mini", messages: [{ role: "user", content: prompt }], temperature: 0.1 }),
-        });
-        if (r.ok) raw = (await r.json()).choices?.[0]?.message?.content || "";
+
+    const parseJson = (raw: string | null) => {
+      if (!raw) return null;
+      try {
+        const m = raw.match(/\{[\s\S]*\}/);
+        return m ? JSON.parse(m[0]) : null;
+      } catch {
+        return null;
       }
-      clearTimeout(timer);
-      const match = raw.match(/\{[\s\S]*\}/);
-      if (match) {
-        const parsed = JSON.parse(match[0]);
-        if (typeof parsed.catalyst_delta === "number") delta = 0.35 * delta + 0.65 * Math.max(-10, Math.min(10, parsed.catalyst_delta));
-        if (typeof parsed.summary === "string") llmSummary = parsed.summary;
-        if (typeof parsed.earnings_bias === "string") earningsBias = parsed.earnings_bias;
-      }
-    } catch {}
+    };
+
+    const repTok = settings.replicateApiToken.trim() || settings.llmApiKey.trim();
+    const repModel = settings.replicateModel.trim() || (settings.llmModel.includes("/") ? settings.llmModel : "meta/meta-llama-3-70b-instruct");
+
+    const [p1Raw, p2Raw] = await Promise.all([
+      hasGem
+        ? callGeminiApi(sys, prompt, settings.llmApiKey, settings.llmModel, true)
+        : hasOai
+        ? callOpenAiApi(sys, prompt, settings.llmApiKey, settings.llmModel)
+        : Promise.resolve(null),
+      hasRep ? callReplicateApi(sys, prompt, repTok, repModel) : Promise.resolve(null),
+    ]);
+
+    const p1 = parseJson(p1Raw);
+    const p2 = parseJson(p2Raw);
+    const deltas: number[] = [];
+
+    if (p1) {
+      llmProviders.push(hasGem ? "gemini" : "openai");
+      if (typeof p1.catalyst_delta === "number") deltas.push(Math.max(-10, Math.min(10, p1.catalyst_delta)));
+      if (typeof p1.summary === "string") llmSummary = p1.summary;
+      if (typeof p1.earnings_bias === "string") earningsBias = p1.earnings_bias;
+    }
+    if (p2) {
+      llmProviders.push("replicate");
+      if (typeof p2.catalyst_delta === "number") deltas.push(Math.max(-10, Math.min(10, p2.catalyst_delta)));
+      if (!llmSummary && typeof p2.summary === "string") llmSummary = p2.summary;
+      if (!earningsBias && typeof p2.earnings_bias === "string") earningsBias = p2.earnings_bias;
+    }
+
+    if (deltas.length === 2) {
+      const diff = Math.abs(deltas[0] - deltas[1]);
+      providerAgreement = diff <= 2.5 ? "AGREE" : diff <= 5.0 ? "MIXED" : "DISAGREE";
+    }
+    if (deltas.length > 0) {
+      const llmAvg = deltas.reduce((s, x) => s + x, 0) / deltas.length;
+      delta = 0.35 * delta + 0.65 * llmAvg;
+    }
   }
 
-  const clamp = hasFinOrLlm ? 12 : 5;
+  const clamp = hasFinOrLlm || llmProviders.length > 0 ? 12 : 5;
   return {
     symbol,
     fetched_at: new Date().toISOString(),
@@ -322,5 +350,7 @@ export async function enrichStockFundamentals(
     published_financials: fin,
     llm_summary: llmSummary,
     earnings_bias: earningsBias,
+    llm_providers: llmProviders,
+    provider_agreement: providerAgreement,
   };
 }

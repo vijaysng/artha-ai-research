@@ -296,7 +296,7 @@ export default function App() {
     try {
       const savedSettings: LocalSettings = {
         ...draft,
-        llmProvider: (["none", "openai", "gemini"].includes(draft.llmProvider.toLowerCase())
+        llmProvider: (["none", "openai", "gemini", "replicate"].includes(draft.llmProvider.toLowerCase())
           ? draft.llmProvider.toLowerCase()
           : "none") as LocalSettings["llmProvider"],
       };
@@ -1144,6 +1144,8 @@ export default function App() {
                   <Text style={[styles.tinyBadge, { color: colors.blue, marginBottom: 4 }]}>
                     NEWS &amp; PUBLISHED STATEMENTS IMPACT: {activeEnrich.catalyst_delta >= 0 ? "+" : ""}{activeEnrich.catalyst_delta} pts
                     {activeEnrich.earnings_bias ? ` • EARNINGS ${activeEnrich.earnings_bias}` : ""}
+                    {activeEnrich.llm_providers && activeEnrich.llm_providers.length > 0 ? ` • ${activeEnrich.llm_providers.join("+").toUpperCase()}` : ""}
+                    {activeEnrich.provider_agreement ? ` (${activeEnrich.provider_agreement})` : ""}
                   </Text>
                   {activeEnrich.llm_summary ? (
                     <Text style={[styles.mutedSmall, { color: colors.text, marginBottom: 6 }]}>{activeEnrich.llm_summary}</Text>
@@ -1466,9 +1468,11 @@ export default function App() {
             <View style={styles.card}>
               <Text style={styles.cardTitle}>Direct On-Device API Keys (Optional)</Text>
               {[
-                ["llmProvider", "LLM Provider (none | openai | gemini)", false],
-                ["llmModel", "LLM Model (e.g. gemini-2.0-flash)", false],
-                ["llmApiKey", "LLM API Key", true],
+                ["llmProvider", "LLM Provider (none | gemini | replicate | openai)", false],
+                ["llmModel", "Primary Model (e.g. gemini-3.5-flash-lite)", false],
+                ["llmApiKey", "Primary LLM API Key (Gemini / OpenAI)", true],
+                ["replicateApiToken", "Replicate API Token (fallback / 2nd-opinion check)", true],
+                ["replicateModel", "Replicate Model (default: meta/meta-llama-3-70b-instruct)", false],
                 ["newsApiKey", "NewsAPI.org Key", true],
                 ["fmpApiKey", "Financial Modeling Prep Key (live ratios)", true],
                 ["alphaVantageApiKey", "Alpha Vantage Key (fallback ratios)", true],
@@ -1500,7 +1504,7 @@ export default function App() {
                 onPress={async () => {
                   const cleaned: LocalSettings = {
                     ...draft,
-                    llmProvider: (["none", "openai", "gemini"].includes(draft.llmProvider.toLowerCase()) ? draft.llmProvider.toLowerCase() : "none") as LocalSettings["llmProvider"],
+                    llmProvider: (["none", "openai", "gemini", "replicate"].includes(draft.llmProvider.toLowerCase()) ? draft.llmProvider.toLowerCase() : "none") as LocalSettings["llmProvider"],
                   };
                   await persist({ ...store, settings: cleaned });
                   setSnap(buildInstantSnapshot(cleaned.weights, barsCacheRef.current, store.cachedFundamentals));

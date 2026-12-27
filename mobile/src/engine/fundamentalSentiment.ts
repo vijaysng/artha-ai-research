@@ -2,6 +2,7 @@
 // + Context-Aware News Sentiment Engine (50/50 aliases, negation/contrast NLP, 4 RSS feeds,
 //   on-demand per-stock RSS, optional NewsAPI & single-batch LLM classification).
 import { NewsItem, SECTOR_BENCHMARKS, SeedConstituent } from "../data/constituentsSeed";
+import { callConfiguredLLM } from "./llmClient";
 import { CachedFundamentalOverride, CorporateEvents, LocalSettings } from "./localStore";
 
 export interface FundamentalResult {
@@ -542,40 +543,21 @@ async function fetchText(url: string, ms = 6500): Promise<string> {
 
 // Optional single-batch LLM classification of headlines (1 cheap API call per sync)
 async function refineSentimentWithLLM(items: NewsItem[], settings: LocalSettings): Promise<NewsItem[]> {
-  if (!settings.useLlmSentiment || !settings.llmApiKey.trim() || settings.llmProvider === "none" || items.length === 0) {
-    return items;
-  }
+  if (!settings.useLlmSentiment || items.length === 0) return items;
+  if (!settings.llmApiKey.trim() && !settings.replicateApiToken.trim()) return items;
+  if (settings.llmProvider === "none") return items;
+
   const top = items.slice(0, 18);
+  const sys = "Classify Indian stock market headlines accurately. Return ONLY a valid JSON array.";
   const prompt =
-    "Classify each Indian stock market headline as JSON array of objects: " +
-    '[{"i":0,"s":0.5,"l":"Positive"}] where s is float [-1,1] and l is one of ' +
+    'Classify each headline as JSON array: [{"i":0,"s":0.5,"l":"Positive"}] where s is float [-1,1] and l is one of ' +
     '"Strongly Positive","Positive","Neutral","Negative","Strongly Negative". Return ONLY valid JSON.\n' +
     top.map((n, i) => `${i}: ${n.headline}`).join("\n");
 
   try {
-    let raw = "";
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 12000);
-    if (settings.llmProvider === "openai") {
-      const r = await fetch("https://api.openai.com/v1/chat/completions", {
-        method: "POST",
-        signal: ctrl.signal,
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${settings.llmApiKey.trim()}` },
-        body: JSON.stringify({ model: settings.llmModel || "gpt-4o-mini", messages: [{ role: "user", content: prompt }], temperature: 0 }),
-      });
-      if (r.ok) raw = (await r.json()).choices?.[0]?.message?.content || "";
-    } else if (settings.llmProvider === "gemini") {
-      const m = settings.llmModel || "gemini-2.0-flash";
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(settings.llmApiKey.trim())}`, {
-        method: "POST",
-        signal: ctrl.signal,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0 } }),
-      });
-      if (r.ok) raw = (await r.json()).candidates?.[0]?.content?.parts?.[0]?.text || "";
-    }
-    clearTimeout(timer);
-    const jsonMatch = raw.match(/\[[\s\S]*\]/);
+    const res = await callConfiguredLLM(sys, prompt, settings, true);
+    if (!res) return items;
+    const jsonMatch = res.text.match(/\[[\s\S]*\]/);
     if (jsonMatch) {
       const parsed = JSON.parse(jsonMatch[0]);
       if (Array.isArray(parsed)) {
@@ -583,7 +565,7 @@ async function refineSentimentWithLLM(items: NewsItem[], settings: LocalSettings
           if (typeof row.i === "number" && top[row.i] && typeof row.s === "number") {
             top[row.i].sentiment_numeric = r2(Math.max(-1, Math.min(1, row.s)));
             if (typeof row.l === "string") top[row.i].sentiment_label = row.l;
-            top[row.i].explanation = `LLM (${settings.llmProvider}) contextual classification`;
+            top[row.i].explanation = `LLM (${res.provider}) contextual classification`;
             top[row.i].confidence = 0.88;
           }
         }

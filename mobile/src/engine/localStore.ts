@@ -6,9 +6,11 @@
 export type ScanUniverse = "NIFTY50" | "NIFTY100" | "MIDCAP150" | "SMALLCAP250" | "NIFTY500";
 
 export interface LocalSettings {
-  llmProvider: "none" | "openai" | "gemini";
+  llmProvider: "none" | "openai" | "gemini" | "replicate";
   llmModel: string;
   llmApiKey: string;
+  replicateApiToken: string;
+  replicateModel: string;
   fmpApiKey: string;
   alphaVantageApiKey: string;
   newsApiKey: string;
@@ -121,8 +123,10 @@ export interface PersistedState {
 
 export const DEFAULT_SETTINGS: LocalSettings = {
   llmProvider: "none",
-  llmModel: "gemini-2.0-flash",
+  llmModel: "gemini-3.5-flash-lite",
   llmApiKey: "",
+  replicateApiToken: "",
+  replicateModel: "meta/meta-llama-3-70b-instruct",
   fmpApiKey: "",
   alphaVantageApiKey: "",
   newsApiKey: "",
@@ -195,6 +199,10 @@ export async function loadPersistedState(): Promise<PersistedState> {
         };
         if (!mergedSettings.pipelineSnapshotUrl || !mergedSettings.pipelineSnapshotUrl.trim()) {
           mergedSettings.pipelineSnapshotUrl = DEFAULT_SETTINGS.pipelineSnapshotUrl;
+        }
+        // Auto-migrate shut-down Gemini 2.0 Flash to active Gemini 3.5 Flash-Lite
+        if (mergedSettings.llmModel === "gemini-2.0-flash" || mergedSettings.llmModel === "gemini-2.0-flash-lite") {
+          mergedSettings.llmModel = DEFAULT_SETTINGS.llmModel;
         }
         memoryState = {
           ...DEFAULT_STATE,

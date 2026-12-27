@@ -28,7 +28,7 @@ import pandas as pd
 import requests
 from scipy.stats import spearmanr
 
-from fundamental_enricher import enrich_symbol
+from fundamental_enricher import batch_apply_llm_synthesis, enrich_symbol
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; ArthaAI-Quant/3.1)"}
 ROOT = Path(__file__).resolve().parent.parent
@@ -484,6 +484,11 @@ def main():
                 except Exception:
                     pass
         print(f"Enriched {len(fundamental_enrichments)}/{len(top_syms)} stocks.")
+        llm_status = batch_apply_llm_synthesis(fundamental_enrichments, batch_size=12)
+        if llm_status["providers"]:
+            print(f"LLM synthesis: providers={llm_status['providers']} | batches={llm_status['batches']} | synthesized={llm_status['stocks_synthesized']}")
+    else:
+        llm_status = {"providers": [], "batches": 0, "stocks_synthesized": 0}
 
     generated_at = datetime.now(timezone.utc).isoformat()
     snapshot = {
@@ -495,6 +500,7 @@ def main():
         "core_scores": core_scores,
         "extended_picks": extended_picks,
         "fundamental_enrichments": fundamental_enrichments,
+        "llm_status": llm_status,
         "forward_summary": {
             "total": len(ledger),
             "avg_excess_pct": r2(np.mean(excess_list)) if excess_list else 0.0,

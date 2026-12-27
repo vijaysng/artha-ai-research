@@ -290,51 +290,204 @@ def fetch_published_financials(symbol: str, fmp_key: str = "", av_key: str = "")
 
     return out
 
-def synthesize_with_llm(
-    symbol: str,
-    news_headlines: List[str],
-    fin_summary: Dict[str, Any],
-    gemini_key: str = "",
-    openai_key: str = "",
-) -> Optional[Dict[str, Any]]:
-    if not news_headlines or (not gemini_key and not openai_key):
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_REPLICATE_MODEL = "meta/meta-llama-3-70b-instruct"
+
+def _extract_json_payload(raw: str) -> Any:
+    if not raw:
         return None
-    prompt = (
-        f"You are an Indian equity research analyst reviewing {symbol}.\n"
-        f"PUBLISHED FINANCIAL METRICS: {json.dumps(fin_summary)}\n"
-        f"RECENT COMPANY NEWS:\n" + "\n".join(f"- {h}" for h in news_headlines[:8]) + "\n\n"
-        "Return ONLY valid JSON with keys: "
-        '{"catalyst_delta": float (-10 to +10), "earnings_bias": "BEAT"|"INLINE"|"MISS"|"UNKNOWN", '
-        '"summary": "2 concise sentences synthesizing news + published financials", '
-        '"red_flags": ["..."], "growth_drivers": ["..."]}'
-    )
-    try:
-        raw = ""
-        if gemini_key:
-            r = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={urllib.parse.quote(gemini_key)}",
-                json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.1}},
-                timeout=14,
-            )
-            if r.status_code == 200:
-                raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-        elif openai_key:
-            r = requests.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={"Authorization": f"Bearer {openai_key}"},
-                json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": prompt}], "temperature": 0.1},
-                timeout=14,
-            )
-            if r.status_code == 200:
-                raw = r.json()["choices"][0]["message"]["content"]
-        m = re.search(r"\{[\s\S]*\}", raw)
+    for pat in (r"\[[\s\S]*\]", r"\{[\s\S]*\}"):
+        m = re.search(pat, raw)
         if m:
-            parsed = json.loads(m.group(0))
-            if isinstance(parsed, dict):
-                return parsed
-    except Exception:
-        pass
+            try:
+                return json.loads(m.group(0))
+            except Exception:
+                pass
     return None
+
+def call_gemini(prompt: str, api_key: str, model: str = DEFAULT_GEMINI_MODEL) -> Optional[str]:
+    """Call Google Gemini GenerateContent API using active 3.5 Flash-Lite settings (no thinkingBudget:0)."""
+    m = (model or DEFAULT_GEMINI_MODEL).strip()
+    if m in ("gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-1.5-flash"):
+        m = DEFAULT_GEMINI_MODEL
+    gen_cfg: Dict[str, Any] = {"responseMimeType": "application/json"}
+    if m.startswith("gemini-3"):
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+    else:
+        gen_cfg["temperature"] = 0.1
+    try:
+        r = requests.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(m)}:generateContent?key={urllib.parse.quote(api_key)}",
+            json={
+                "system_instruction": {"parts": [{"text": "You are a disciplined Indian equity research analyst. Return ONLY valid JSON."}]},
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": gen_cfg,
+            },
+            timeout=25,
+        )
+        if r.status_code != 200:
+            return None
+        parts = r.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        txt = "".join(str(p.get("text", "")) for p in parts).strip()
+        return txt or None
+    except Exception:
+        return None
+
+def call_replicate(prompt: str, api_token: str, model: str = DEFAULT_REPLICATE_MODEL) -> Optional[str]:
+    """Call Replicate official model predictions REST API with Prefer: wait=60 + short polling fallback."""
+    import time
+    slug = (model or DEFAULT_REPLICATE_MODEL).strip().strip("/")
+    if "/" not in slug:
+        return None
+    try:
+        r = requests.post(
+            f"https://api.replicate.com/v1/models/{slug}/predictions",
+            headers={
+                "Authorization": f"Bearer {api_token}",
+                "Content-Type": "application/json",
+                "Prefer": "wait=60",
+            },
+            json={
+                "input": {
+                    "system_prompt": "You are a disciplined Indian equity research analyst. Return ONLY valid JSON.",
+                    "prompt": prompt,
+                    "max_tokens": 1600,
+                }
+            },
+            timeout=65,
+        )
+        if r.status_code not in (200, 201):
+            return None
+        pred = r.json()
+        tries = 0
+        while pred.get("status") in ("starting", "processing") and pred.get("urls", {}).get("get") and tries < 8:
+            time.sleep(2.5)
+            pr = requests.get(pred["urls"]["get"], headers={"Authorization": f"Bearer {api_token}"}, timeout=15)
+            if pr.status_code != 200:
+                break
+            pred = pr.json()
+            tries += 1
+        if pred.get("status") != "succeeded":
+            return None
+        out = pred.get("output")
+        if isinstance(out, str):
+            return out.strip() or None
+        if isinstance(out, list):
+            return "".join(str(x) for x in out).strip() or None
+        return None
+    except Exception:
+        return None
+
+def call_openai(prompt: str, api_key: str, model: str = "gpt-4o-mini") -> Optional[str]:
+    try:
+        r = requests.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": "You are a disciplined Indian equity research analyst. Return ONLY valid JSON."},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": 0.1,
+            },
+            timeout=25,
+        )
+        if r.status_code != 200:
+            return None
+        return str(r.json()["choices"][0]["message"]["content"]).strip() or None
+    except Exception:
+        return None
+
+def batch_apply_llm_synthesis(enrichments: Dict[str, Dict[str, Any]], batch_size: int = 12) -> Dict[str, Any]:
+    """
+    Batch all enriched stocks into chunks of ~12 (only 3 API calls for 35 stocks -> zero free-tier 429 bursts!).
+    Supports single-provider (Gemini 3.5 Flash-Lite, Replicate, or OpenAI) AND dual-LLM cross-check
+    when both GEMINI_API_KEY and REPLICATE_API_TOKEN are set.
+    """
+    gem_key = os.getenv("GEMINI_API_KEY", "").strip()
+    gem_model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    rep_tok = os.getenv("REPLICATE_API_TOKEN", "").strip()
+    rep_model = os.getenv("REPLICATE_MODEL", DEFAULT_REPLICATE_MODEL).strip() or DEFAULT_REPLICATE_MODEL
+    oai_key = os.getenv("OPENAI_API_KEY", "").strip()
+
+    active_providers = []
+    if gem_key:
+        active_providers.append("gemini")
+    if rep_tok:
+        active_providers.append("replicate")
+    if oai_key and not gem_key:
+        active_providers.append("openai")
+
+    if not active_providers:
+        return {"providers": [], "batches": 0, "stocks_synthesized": 0}
+
+    syms = [s for s, e in enrichments.items() if e.get("news", {}).get("articles")]
+    synthesized = 0
+    num_batches = 0
+
+    for i in range(0, len(syms), batch_size):
+        chunk = syms[i: i + batch_size]
+        num_batches += 1
+        blocks = []
+        for s in chunk:
+            e = enrichments[s]
+            heads = [a["headline"] for a in e["news"]["articles"][:6]]
+            fin = e.get("published_financials", {})
+            fin_slim = {k: fin.get(k) for k in ("ocf_to_pat", "fcf_cr", "interest_coverage", "eps_surprise_pct") if fin.get(k) is not None}
+            blocks.append(f"SYMBOL: {s}\nFIN: {json.dumps(fin_slim)}\nHEADLINES:\n" + "\n".join(f"  - {h}" for h in heads))
+
+        prompt = (
+            "Analyze each Indian stock below strictly from the headlines & financial metrics provided.\n"
+            "Return ONLY a JSON array with one object per symbol:\n"
+            '[{"symbol":"XYZ","catalyst_delta":float (-10 to +10),"earnings_bias":"BEAT"|"INLINE"|"MISS"|"UNKNOWN",'
+            '"summary":"1-2 concise sentences","red_flags":[],"growth_drivers":[]}]\n\n'
+            + "\n\n".join(blocks)
+        )
+
+        per_provider: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        if gem_key:
+            raw = call_gemini(prompt, gem_key, gem_model)
+            arr = _extract_json_payload(raw or "")
+            if isinstance(arr, list):
+                per_provider["gemini"] = {str(x.get("symbol", "")).upper(): x for x in arr if isinstance(x, dict)}
+        if rep_tok:
+            raw = call_replicate(prompt, rep_tok, rep_model)
+            arr = _extract_json_payload(raw or "")
+            if isinstance(arr, list):
+                per_provider["replicate"] = {str(x.get("symbol", "")).upper(): x for x in arr if isinstance(x, dict)}
+        if oai_key and not gem_key:
+            raw = call_openai(prompt, oai_key)
+            arr = _extract_json_payload(raw or "")
+            if isinstance(arr, list):
+                per_provider["openai"] = {str(x.get("symbol", "")).upper(): x for x in arr if isinstance(x, dict)}
+
+        for s in chunk:
+            hits = {prov: tbl[s] for prov, tbl in per_provider.items() if s in tbl}
+            if not hits:
+                continue
+            synthesized += 1
+            deltas = [max(-10.0, min(10.0, float(v["catalyst_delta"]))) for v in hits.values() if isinstance(v.get("catalyst_delta"), (int, float))]
+            primary = hits.get("gemini") or hits.get("openai") or hits.get("replicate") or {}
+            agreement = None
+            if "gemini" in hits and "replicate" in hits:
+                gd = hits["gemini"].get("catalyst_delta")
+                rd = hits["replicate"].get("catalyst_delta")
+                if isinstance(gd, (int, float)) and isinstance(rd, (int, float)):
+                    diff = abs(float(gd) - float(rd))
+                    agreement = "AGREE" if diff <= 2.5 else "MIXED" if diff <= 5.0 else "DISAGREE"
+
+            e = enrichments[s]
+            base_delta = float(e.get("catalyst_delta", 0.0))
+            if deltas:
+                llm_avg = sum(deltas) / len(deltas)
+                blended = 0.35 * base_delta + 0.65 * llm_avg
+                e["catalyst_delta"] = max(-12.0, min(12.0, round(blended, 2)))
+            e["llm_synthesis"] = primary
+            e["llm_providers"] = list(hits.keys())
+            e["provider_agreement"] = agreement
+
+    return {"providers": active_providers, "batches": num_batches, "stocks_synthesized": synthesized}
 
 def try_nse_filing_metadata(session: requests.Session, symbol: str) -> Optional[Dict[str, str]]:
     try:
@@ -360,32 +513,21 @@ def try_nse_filing_metadata(session: requests.Session, symbol: str) -> Optional[
         return None
 
 def enrich_symbol(symbol: str, name: str, nse_session: Optional[requests.Session] = None) -> Dict[str, Any]:
+    """Fetch company catalyst news, published statements, and optional NSE metadata. LLM runs in batched step."""
     fmp_key = os.getenv("FMP_API_KEY", "").strip()
     av_key = os.getenv("ALPHA_VANTAGE_API_KEY", "").strip()
-    gem_key = os.getenv("GEMINI_API_KEY", "").strip()
-    oai_key = os.getenv("OPENAI_API_KEY", "").strip()
 
     news = fetch_company_fundamental_news(symbol, name, limit=8)
     fin = fetch_published_financials(symbol, fmp_key=fmp_key, av_key=av_key)
     nse_meta = try_nse_filing_metadata(nse_session, symbol) if nse_session else None
 
-    llm_out = synthesize_with_llm(
-        symbol,
-        [a["headline"] for a in news["articles"]],
-        fin,
-        gemini_key=gem_key,
-        openai_key=oai_key,
-    )
-
     catalyst_delta = news["catalyst_score_delta"]
-    has_fin_or_llm = bool(llm_out or fin["source"] != "UNAVAILABLE")
+    has_fin = fin["source"] != "UNAVAILABLE"
     if fin["ocf_to_pat"] is not None:
         catalyst_delta += 2.0 if fin["ocf_to_pat"] >= 0.9 else -2.5 if fin["ocf_to_pat"] < 0.5 else 0.0
     if fin["eps_surprise_pct"] is not None:
         catalyst_delta += 2.5 if fin["eps_surprise_pct"] >= 5 else -3.0 if fin["eps_surprise_pct"] <= -5 else 0.0
-    if llm_out and isinstance(llm_out.get("catalyst_delta"), (int, float)):
-        catalyst_delta = 0.35 * catalyst_delta + 0.65 * max(-10.0, min(10.0, float(llm_out["catalyst_delta"])))
-    clamp = 12.0 if has_fin_or_llm else 5.0
+    clamp = 12.0 if has_fin else 5.0
     catalyst_delta = max(-clamp, min(clamp, round(catalyst_delta, 2)))
 
     return {
@@ -395,5 +537,7 @@ def enrich_symbol(symbol: str, name: str, nse_session: Optional[requests.Session
         "published_financials": fin,
         "nse_filing": nse_meta,
         "catalyst_delta": catalyst_delta,
-        "llm_synthesis": llm_out,
+        "llm_synthesis": None,
+        "llm_providers": [],
+        "provider_agreement": None,
     }

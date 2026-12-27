@@ -18,6 +18,7 @@ import {
   fetchLiveRSSNews,
   FundamentalResult,
 } from "./fundamentalSentiment";
+import { callConfiguredLLM } from "./llmClient";
 import {
   CachedBarsEntry,
   CachedFundamentalOverride,
@@ -1001,38 +1002,10 @@ export async function answerOnDevice(
     citations.push(`Standalone Engine v3 (${snap.overallStatus})`);
   }
 
-  if (settings.llmApiKey.trim() && settings.llmProvider !== "none") {
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 14000);
-      const sys = "You are ArthaAI, a disciplined Indian equity research analyst. ONLY cite numbers present in GROUNDED DATA. Never guarantee returns.";
-      if (settings.llmProvider === "openai") {
-        const r = await fetch("https://api.openai.com/v1/chat/completions", {
-          method: "POST",
-          signal: ctrl.signal,
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${settings.llmApiKey.trim()}` },
-          body: JSON.stringify({ model: settings.llmModel || "gpt-4o-mini", messages: [{ role: "system", content: sys }, { role: "user", content: `GROUNDED DATA:\n${grounded}\n\nQUESTION: ${question}` }], temperature: 0.2, max_tokens: 450 }),
-        });
-        clearTimeout(timer);
-        if (r.ok) {
-          const txt = (await r.json()).choices?.[0]?.message?.content;
-          if (txt) return { answer: txt, citations, mode: "openai_direct" };
-        }
-      } else if (settings.llmProvider === "gemini") {
-        const m = settings.llmModel || "gemini-2.0-flash";
-        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(settings.llmApiKey.trim())}`, {
-          method: "POST",
-          signal: ctrl.signal,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ system_instruction: { parts: [{ text: sys }] }, contents: [{ parts: [{ text: `GROUNDED DATA:\n${grounded}\n\nQUESTION: ${question}` }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 500 } }),
-        });
-        clearTimeout(timer);
-        if (r.ok) {
-          const txt = (await r.json()).candidates?.[0]?.content?.parts?.[0]?.text;
-          if (txt) return { answer: txt, citations, mode: "gemini_direct" };
-        }
-      }
-    } catch {}
+  if (settings.llmProvider !== "none" && (settings.llmApiKey.trim() || settings.replicateApiToken.trim())) {
+    const sys = "You are ArthaAI, a disciplined Indian equity research analyst. ONLY cite numbers present in GROUNDED DATA. Never guarantee returns.";
+    const res = await callConfiguredLLM(sys, `GROUNDED DATA:\n${grounded}\n\nQUESTION: ${question}`, settings, false);
+    if (res) return { answer: res.text, citations, mode: res.provider };
   }
 
   return { answer: grounded, citations, mode: "standalone_v3_grounded" };
