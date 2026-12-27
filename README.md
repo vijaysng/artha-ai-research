@@ -35,6 +35,6 @@ python3 -m venv pipeline/.venv && pipeline/.venv/bin/pip install -r pipeline/req
 pipeline/.venv/bin/python pipeline/quant_pipeline.py --range 5y --enrich 35
 ```
 
-Prebuilt signed APK: [`releases/ArthaAI-v3.3.1-standalone.apk`](file:///home/antigravity/artha-ai/releases/ArthaAI-v3.3.1-standalone.apk)
+Prebuilt signed APK: [`releases/ArthaAI-v3.3.2-standalone.apk`](file:///home/antigravity/artha-ai/releases/ArthaAI-v3.3.2-standalone.apk)
 
 *Disclaimer: Research & educational tool only — not SEBI-registered investment advice.*

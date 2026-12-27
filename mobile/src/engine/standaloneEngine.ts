@@ -97,6 +97,9 @@ export interface HorizonRec {
   target_methodology: string;
   key_drivers: string[];
   key_risks: string[];
+  hold_label: string;
+  hold_rationale: string;
+  hold_time_stop_days?: number;
   data_status: string;
   symbol: string;
   company_name: string;
@@ -235,6 +238,100 @@ async function fetchYahooChartWithEvents(
   }
 }
 
+const CYCLICAL_SECTORS = new Set([
+  "Automobile",
+  "Cement & Construction Materials",
+  "Capital Goods & Engineering",
+  "Infrastructure & Engineering",
+  "Real Estate",
+  "Oil, Gas & Energy",
+  "Metals & Mining",
+  "Chemicals",
+]);
+
+function computeStHoldingPeriod(
+  px: number,
+  t1: number,
+  atr: number,
+  trendRegime: string,
+  wkTrend: string,
+  rsi: number | null,
+  relVol = 1.0
+): { hold_label: string; hold_rationale: string; hold_time_stop_days: number } {
+  const effAtr = Math.max(atr, px * 0.005);
+  const distAtr = Math.max(0.8, (t1 - px) / effAtr);
+  const isUp = trendRegime.includes("UPTREND") || trendRegime === "STRONG_UPTREND";
+  let speed = isUp && wkTrend === "BULLISH" ? 1.0 : isUp ? 0.85 : 0.7;
+  if (relVol >= 1.4 && isUp) speed *= 1.15;
+  if (rsi != null && rsi >= 48 && rsi <= 68) speed *= 1.05;
+  let estDays = (distAtr * 3.5) / speed;
+  let overNote = "";
+  if (rsi != null && rsi > 72) {
+    estDays += 4.5;
+    overNote = " + pullback buffer (RSI>72)";
+  }
+  const dMin = Math.max(4, Math.min(30, Math.round(estDays * 0.65)));
+  const dMax = Math.max(dMin + 4, Math.min(55, Math.round(estDays * 1.55)));
+  const timeStop = Math.max(10, Math.min(65, Math.round(dMax * 1.35)));
+  const wMin = Math.max(1, Math.round(dMin / 5));
+  const wMax = Math.max(wMin, Math.round(dMax / 5));
+  return {
+    hold_label: `${dMin}–${dMax} td (~${wMin}–${wMax} wk${wMax > 1 ? "s" : ""})`,
+    hold_rationale: `${distAtr.toFixed(1)}×ATR to T1 • ${trendRegime.replace(/_/g, " ")}${overNote} • Time-stop ${timeStop} td`,
+    hold_time_stop_days: timeStop,
+  };
+}
+
+function computeLtHoldingPeriod(
+  sector: string,
+  fScore: number,
+  upsidePct: number,
+  roePct: number | null,
+  deRatio: number | null,
+  hasFundamentals: boolean
+): { hold_label: string; hold_rationale: string } {
+  if (!hasFundamentals) {
+    return {
+      hold_label: "6–12 mos (verify FA)",
+      hold_rationale: "No verified fundamentals yet — check quarterly results before multi-year hold",
+    };
+  }
+  if (upsidePct <= 5 && fScore < 66) {
+    return {
+      hold_label: "3–6 mos (review qtrly)",
+      hold_rationale: `Near/above fair value (${upsidePct >= 0 ? "+" : ""}${upsidePct}% upside) • Wait for valuation reset or EPS catch-up`,
+    };
+  }
+  if (CYCLICAL_SECTORS.has(sector)) {
+    return {
+      hold_label: "9–18 mos (3–6 qtrs)",
+      hold_rationale: `Cyclical sector (${sector}) • Track cycle & margins every quarter`,
+    };
+  }
+  if (fScore < 55 || (deRatio != null && deRatio > 1.2)) {
+    return {
+      hold_label: "6–12 mos (review qtrly)",
+      hold_rationale: "Weaker balance sheet/score • Needs margin or debt proof across 2–4 results",
+    };
+  }
+  if (roePct != null && roePct >= 18 && fScore >= 65) {
+    return {
+      hold_label: "24–36 mos (8–12 qtrs)",
+      hold_rationale: `High-ROE compounder (${roePct}% ROE) • Hold to capture multi-year EPS compounding`,
+    };
+  }
+  if (upsidePct >= 18 && fScore >= 58) {
+    return {
+      hold_label: "12–24 mos (4–8 qtrs)",
+      hold_rationale: `4–8 quarterly prints to close +${upsidePct}% fair-value gap`,
+    };
+  }
+  return {
+    hold_label: "12–24 mos (4–8 qtrs)",
+    hold_rationale: "Review thesis each quarterly result vs ROE & earnings growth",
+  };
+}
+
 function classify(
   aiScore: number,
   tScore: number,
@@ -249,7 +346,7 @@ function classify(
   const conf = spread <= 18 && !isSideways ? "High" : spread <= 28 ? "Medium" : "Low";
   if (horizon === "SHORT_TERM") {
     if (aiScore >= 68 && tScore >= 62 && rrRatio >= 1.5 && !isSideways) return { cls: "Strong Buy Candidate", conf };
-    if (aiScore >= 59 && tScore >= 54) return { cls: "Buy Candidate", conf };
+    if (aiScore >= 59 && tScore >= 54 && rrRatio >= 1.4 && !isSideways) return { cls: "Buy Candidate", conf };
     if (aiScore >= 50) return { cls: "Watchlist", conf };
     if (aiScore >= 41) return { cls: "Hold / Neutral", conf };
     return { cls: "Avoid", conf };
@@ -301,43 +398,74 @@ function buildStockAnalysis(
   const wS0 = weights.sentiment / wSumRaw;
   const wR0 = weights.relative_strength / wSumRaw;
 
+  const low10 = bars.length >= 10 ? Math.min(...bars.slice(-10).map((b) => b.low)) : lastPrice * 0.96;
+  const relVolLatest = bars.length >= 20 ? bars[bars.length - 1].volume / Math.max(1, bars.slice(-20).reduce((s, b) => s + b.volume, 0) / 20) : 1.0;
+
   const evalHz = (horizon: "SHORT_TERM" | "LONG_TERM"): HorizonRec => {
-    const wt = horizon === "SHORT_TERM" ? wT0 * 1.25 : wT0 * 0.6;
-    const wf = horizon === "SHORT_TERM" ? wF0 * 0.65 : wF0 * 1.45;
+    const wt = horizon === "SHORT_TERM" ? wT0 * 1.25 : wT0 * 0.55;
+    const wf = horizon === "SHORT_TERM" ? wF0 * 0.65 : wF0 * 1.55;
     const ws = horizon === "SHORT_TERM" ? wS0 * 1.05 : wS0 * 0.85;
-    const wr = horizon === "SHORT_TERM" ? wR0 * 1.35 : wR0 * 0.9;
+    const wr = horizon === "SHORT_TERM" ? wR0 * 1.35 : wR0 * 0.8;
     const raw =
       (tech.technical_score * wt +
         fund.fundamental_score * wf +
         sentScore * ws +
         tech.relative_strength_score * wr) / (wt + wf + ws + wr);
     const volPen = tech.annualized_volatility > 0.35 ? Math.min(10, (tech.annualized_volatility - 0.35) * 35) : 0;
-    const aiScore = r2(Math.max(0, Math.min(100, raw - volPen)));
+    const rsiPen = horizon === "SHORT_TERM" && tech.rsi_14 != null && tech.rsi_14 > 72 ? Math.min(8, (tech.rsi_14 - 72) * 1.1) : 0;
+    const aiScore = r2(Math.max(0, Math.min(100, raw - volPen - rsiPen)));
 
     const atr = tech.atr_14 || lastPrice * 0.018;
-    const sup = tech.support_levels[0] || lastPrice * 0.95;
     const res = tech.resistance_levels[0] || lastPrice * 1.06;
+    const isOverext = tech.rsi_14 != null && tech.rsi_14 > 72;
 
-    const entryLow = horizon === "SHORT_TERM" ? r2(Math.max(lastPrice - 0.65 * atr, sup * 1.005)) : r2(Math.min(lastPrice * 0.96, fund.fair_value_low * 1.02));
-    const entryHigh = horizon === "SHORT_TERM" ? r2(lastPrice + 0.25 * atr) : r2(lastPrice * 1.02);
-    const stopLoss = horizon === "SHORT_TERM" ? r2(Math.max(Math.min(sup * 0.985, lastPrice - 1.6 * atr), lastPrice * 0.88)) : r2(lastPrice * 0.82);
-    const target1 = horizon === "SHORT_TERM" ? r2(Math.max(res, lastPrice + 2.0 * atr)) : fund.fair_value_mid;
-    const target2 = horizon === "SHORT_TERM" ? r2(Math.max(target1 + 1.5 * atr, lastPrice + 3.4 * atr)) : fund.fair_value_high;
+    const entryLow =
+      horizon === "SHORT_TERM"
+        ? r2(isOverext ? lastPrice - 1.1 * atr : Math.max(lastPrice - 0.65 * atr, low10 * 1.002))
+        : r2(Math.min(lastPrice * 0.96, fund.fair_value_low * 1.02));
+    const entryHigh =
+      horizon === "SHORT_TERM" ? r2(isOverext ? lastPrice - 0.15 * atr : lastPrice + 0.25 * atr) : r2(lastPrice * 1.02);
+    const stopLoss =
+      horizon === "SHORT_TERM"
+        ? r2(Math.max(lastPrice * 0.9, lastPrice - 2.0 * atr, Math.min(lastPrice - 1.2 * atr, low10 * 0.992)))
+        : r2(lastPrice * 0.82);
+    const riskUnit = Math.max(lastPrice - stopLoss, lastPrice * 0.02);
+    const target1 =
+      horizon === "SHORT_TERM"
+        ? r2(Math.max(lastPrice + 2.5 * atr, lastPrice + 1.6 * riskUnit, res > lastPrice + 1.8 * atr ? res : 0))
+        : fund.fair_value_mid;
+    const target2 =
+      horizon === "SHORT_TERM" ? r2(Math.max(target1 + 1.5 * atr, lastPrice + 4.0 * atr)) : fund.fair_value_high;
     const upside = r2(((target1 - lastPrice) / Math.max(lastPrice, 1)) * 100);
     const downside = r2(((lastPrice - stopLoss) / Math.max(lastPrice, 1)) * 100);
-    const rr = r2(Math.max(0.1, (target1 - lastPrice) / Math.max(lastPrice - stopLoss, lastPrice * 0.02)));
+    const rr = r2(Math.max(0.1, (target1 - lastPrice) / riskUnit));
     const { cls, conf } = classify(aiScore, tech.technical_score, fund.fundamental_score, horizon, rr, bars.length, isSideways);
+
+    const hold =
+      horizon === "SHORT_TERM"
+        ? computeStHoldingPeriod(lastPrice, target1, atr, tech.trend_regime, tech.weekly_trend, tech.rsi_14, relVolLatest)
+        : {
+            ...computeLtHoldingPeriod(
+              c.sector,
+              fund.fundamental_score,
+              upside,
+              fund.metrics.roe_pct,
+              fund.metrics.debt_to_equity,
+              fund.has_fundamentals
+            ),
+            hold_time_stop_days: undefined,
+          };
 
     return {
       horizon_category: horizon,
-      horizon_detail: horizon === "SHORT_TERM" ? (tech.technical_score >= 60 ? "1–4 weeks" : "1–3 months") : (fund.fundamental_score >= 68 ? "1–3 years" : "6–12 months"),
+      horizon_detail: hold.hold_label,
       rank: 0,
       ai_score: aiScore,
       technical_score: tech.technical_score,
       fundamental_score: fund.fundamental_score,
       sentiment_score: sentScore,
       relative_strength_score: tech.relative_strength_score,
-      volatility_penalty: r2(volPen),
+      volatility_penalty: r2(volPen + rsiPen),
       confidence_level: conf,
       conviction_score: r2(
         Math.max(
@@ -368,9 +496,12 @@ function buildStockAnalysis(
       risk_level: tech.annualized_volatility >= 0.34 ? "High" : tech.annualized_volatility <= 0.2 ? "Low" : "Moderate",
       technical_justification: (tech.technical_score >= 50 ? tech.positive_factors : tech.negative_factors).slice(0, 3).join("; ") || tech.trend_regime,
       fundamental_context: (fund.fundamental_score >= 50 ? fund.positive_factors : fund.negative_factors).slice(0, 3).join("; ") || `${fund.valuation_model}`,
-      target_methodology: horizon === "SHORT_TERM" ? `ATR(14) ₹${atr} & pivot S/R sizing (1.6×ATR stop, 2×/3.4×ATR targets).` : fund.valuation_methodology,
+      target_methodology: horizon === "SHORT_TERM" ? `ATR(14) ₹${atr} swing stop [1.2–2.0×ATR, max -10%] & ≥2.5×ATR / 1.6×R target.` : fund.valuation_methodology,
       key_drivers: [...tech.positive_factors.slice(0, 2), ...fund.positive_factors.slice(0, 2)],
       key_risks: [...tech.negative_factors.slice(0, 2), ...fund.negative_factors.slice(0, 2)],
+      hold_label: hold.hold_label,
+      hold_rationale: hold.hold_rationale,
+      hold_time_stop_days: hold.hold_time_stop_days,
       data_status: dataStatus,
       symbol: c.symbol,
       company_name: c.name,
@@ -1148,48 +1279,69 @@ export async function analyzeCustomStock(
       };
 
   const atr = tech.atr_14 || lastPrice * 0.025;
-  const sup = tech.support_levels[0] || lastPrice * 0.93;
   const res = tech.resistance_levels[0] || lastPrice * 1.07;
-  const stopLoss = r2(Math.max(Math.min(sup * 0.985, lastPrice - 1.6 * atr), lastPrice * 0.85));
-  const target1 = r2(Math.max(res, lastPrice + 2.0 * atr));
-  const target2 = r2(Math.max(target1 + 1.5 * atr, lastPrice + 3.4 * atr));
-  const rr = r2(Math.max(0.1, (target1 - lastPrice) / Math.max(lastPrice - stopLoss, lastPrice * 0.02)));
+  const low10 = bars.length >= 10 ? Math.min(...bars.slice(-10).map((b) => b.low)) : lastPrice * 0.95;
+  const isOverext = tech.rsi_14 != null && tech.rsi_14 > 72;
+  const stopLoss = r2(Math.max(lastPrice * 0.9, lastPrice - 2.0 * atr, Math.min(lastPrice - 1.2 * atr, low10 * 0.992)));
+  const riskUnit = Math.max(lastPrice - stopLoss, lastPrice * 0.02);
+  const target1 = r2(Math.max(lastPrice + 2.5 * atr, lastPrice + 1.6 * riskUnit, res > lastPrice + 1.8 * atr ? res : 0));
+  const target2 = r2(Math.max(target1 + 1.5 * atr, lastPrice + 4.0 * atr));
+  const rr = r2(Math.max(0.1, (target1 - lastPrice) / riskUnit));
   const isSideways = tech.trend_regime === "SIDEWAYS_CHOP";
-  const stScore = hasFundData ? r2(0.55 * tech.technical_score + 0.25 * syntheticFund.fundamental_score + 0.2 * tech.relative_strength_score) : tech.technical_score;
-  const stCls = bars.length < 35 ? "Insufficient Data" : stScore >= 66 && !isSideways ? "Buy Candidate" : stScore >= 50 ? "Watchlist" : stScore >= 40 ? "Hold / Neutral" : "Avoid";
+  const rsiPen = isOverext && tech.rsi_14 != null ? Math.min(8, (tech.rsi_14 - 72) * 1.1) : 0;
+  const stScore = r2(
+    Math.max(
+      0,
+      Math.min(
+        100,
+        (hasFundData ? 0.55 * tech.technical_score + 0.25 * syntheticFund.fundamental_score + 0.2 * tech.relative_strength_score : tech.technical_score) - rsiPen
+      )
+    )
+  );
+  const ltScore = hasFundData ? r2(0.4 * tech.technical_score + 0.6 * syntheticFund.fundamental_score) : r2(Math.max(0, tech.technical_score - 8));
+  const stCls = bars.length < 35 ? "Insufficient Data" : stScore >= 66 && rr >= 1.4 && !isSideways ? "Buy Candidate" : stScore >= 50 ? "Watchlist" : stScore >= 40 ? "Hold / Neutral" : "Avoid";
+  const ltCls = !hasFundData ? "Insufficient Data" : ltScore >= 68 && syntheticFund.fundamental_score >= 65 ? "Strong Buy Candidate" : ltScore >= 59 && syntheticFund.fundamental_score >= 56 ? "Buy Candidate" : ltScore >= 50 ? "Watchlist" : "Hold / Neutral";
+  const relVolLatest = bars.length >= 20 ? bars[bars.length - 1].volume / Math.max(1, bars.slice(-20).reduce((s, b) => s + b.volume, 0) / 20) : 1.0;
+
+  const stHold = computeStHoldingPeriod(lastPrice, target1, atr, tech.trend_regime, tech.weekly_trend, tech.rsi_14, relVolLatest);
+  const ltUpside = r2(((syntheticFund.fair_value_mid - lastPrice) / Math.max(lastPrice, 1)) * 100);
+  const ltHold = computeLtHoldingPeriod("Diversified", syntheticFund.fundamental_score, ltUpside, syntheticFund.metrics.roe_pct, syntheticFund.metrics.debt_to_equity, hasFundData);
 
   const makeRec = (hz: "SHORT_TERM" | "LONG_TERM"): HorizonRec => ({
     horizon_category: hz,
-    horizon_detail: hz === "SHORT_TERM" ? "1–4 weeks" : "6–12 months",
+    horizon_detail: hz === "SHORT_TERM" ? stHold.hold_label : ltHold.hold_label,
     rank: 0,
-    ai_score: hz === "SHORT_TERM" ? stScore : hasFundData ? r2(0.45 * tech.technical_score + 0.55 * syntheticFund.fundamental_score) : tech.technical_score,
+    ai_score: hz === "SHORT_TERM" ? stScore : ltScore,
     technical_score: tech.technical_score,
     fundamental_score: syntheticFund.fundamental_score,
     sentiment_score: 52,
     relative_strength_score: tech.relative_strength_score,
-    volatility_penalty: 0,
+    volatility_penalty: hz === "SHORT_TERM" ? r2(rsiPen) : 0,
     confidence_level: hasFundData ? "Medium" : "Low",
     conviction_score: hasFundData ? 62 : 45,
-    classification: hz === "LONG_TERM" && !hasFundData ? "Insufficient Data" : stCls,
+    classification: hz === "LONG_TERM" ? ltCls : stCls,
     current_price: lastPrice,
     day_change_pct: dayChgPct,
-    entry_low: r2(Math.max(lastPrice - 0.65 * atr, sup * 1.005)),
-    entry_high: r2(lastPrice + 0.25 * atr),
+    entry_low: r2(isOverext ? lastPrice - 1.1 * atr : Math.max(lastPrice - 0.65 * atr, low10 * 1.002)),
+    entry_high: r2(isOverext ? lastPrice - 0.15 * atr : lastPrice + 0.25 * atr),
     target_1: hz === "SHORT_TERM" ? target1 : syntheticFund.fair_value_mid,
     target_2: hz === "SHORT_TERM" ? target2 : syntheticFund.fair_value_high,
     stop_loss: hz === "SHORT_TERM" ? stopLoss : r2(lastPrice * 0.8),
     fair_value_low: syntheticFund.fair_value_low,
     fair_value_mid: syntheticFund.fair_value_mid,
     fair_value_high: syntheticFund.fair_value_high,
-    upside_pct: r2(((target1 - lastPrice) / Math.max(lastPrice, 1)) * 100),
-    downside_pct: r2(((lastPrice - stopLoss) / Math.max(lastPrice, 1)) * 100),
-    risk_reward_ratio: rr,
+    upside_pct: hz === "SHORT_TERM" ? r2(((target1 - lastPrice) / Math.max(lastPrice, 1)) * 100) : ltUpside,
+    downside_pct: hz === "SHORT_TERM" ? r2(((lastPrice - stopLoss) / Math.max(lastPrice, 1)) * 100) : 20,
+    risk_reward_ratio: hz === "SHORT_TERM" ? rr : r2(Math.max(0.1, (syntheticFund.fair_value_mid - lastPrice) / Math.max(lastPrice * 0.2, 1))),
     risk_level: tech.annualized_volatility >= 0.34 ? "High" : "Moderate",
     technical_justification: (tech.technical_score >= 50 ? tech.positive_factors : tech.negative_factors).slice(0, 3).join("; ") || tech.trend_regime,
     fundamental_context: syntheticFund.valuation_model,
-    target_methodology: `ATR(14) ₹${atr} & S/R pivot levels (${hit.exchange} custom lookup).`,
+    target_methodology: hz === "SHORT_TERM" ? `ATR(14) ₹${atr} swing stop [1.2–2.0×ATR, max -10%] & ≥2.5×ATR / 1.6×R target (${hit.exchange} custom).` : syntheticFund.valuation_methodology,
     key_drivers: tech.positive_factors.slice(0, 3),
     key_risks: [...tech.negative_factors.slice(0, 2), ...(!hasFundData ? ["Small/mid-cap outside index: liquidity & missing fundamentals risk."] : [])],
+    hold_label: hz === "SHORT_TERM" ? stHold.hold_label : ltHold.hold_label,
+    hold_rationale: hz === "SHORT_TERM" ? stHold.hold_rationale : ltHold.hold_rationale,
+    hold_time_stop_days: hz === "SHORT_TERM" ? stHold.hold_time_stop_days : undefined,
     data_status: "EOD_LIVE",
     symbol: hit.symbol,
     company_name: hit.name,
@@ -1238,7 +1390,7 @@ export async function analyzeCustomStock(
   };
 }
 
-// ---------------- APPLES-TO-APPLES MULTI-CAP PICKS MERGER (Up to 500 Stocks + Pinned Custom) ----------------
+// ---------------- SEPARATED ST / LT MULTI-CAP PICKS MERGER (Up to 500 Stocks + Pinned Custom) ----------------
 export interface UnifiedPickRow {
   symbol: string;
   company_name: string;
@@ -1254,6 +1406,7 @@ export interface UnifiedPickRow {
   sentiment_score: number;
   relative_strength_score: number;
   volatility_penalty: number;
+  catalyst_delta: number;
   weekly_trend: "BULLISH" | "BEARISH" | "NEUTRAL";
   adtv_cr_20: number;
   liquidity_tier: "HIGH" | "MODERATE" | "LOW";
@@ -1264,6 +1417,9 @@ export interface UnifiedPickRow {
   upside_pct: number;
   risk_reward_ratio: number;
   stop_loss: number;
+  hold_label: string;
+  hold_rationale: string;
+  hold_time_stop_days?: number;
 }
 
 export function buildMergedPicks(
@@ -1274,24 +1430,54 @@ export function buildMergedPicks(
   universe: import("./localStore").ScanUniverse,
   horizon: "SHORT_TERM" | "LONG_TERM",
   faVerifiedOnly: boolean,
-  icAdjMap?: Record<string, { ic_adj_score: number; technical_score: number }>
+  icAdjMap?: Record<
+    string,
+    {
+      ic_adj_score: number;
+      st_ic_score?: number;
+      lt_ic_score?: number;
+      short_term_score?: number;
+      long_term_score?: number;
+      technical_score: number;
+      lt_structural_score?: number;
+      catalyst_delta?: number;
+    }
+  >
 ): UnifiedPickRow[] {
   const rows: UnifiedPickRow[] = [];
   const fairStMode = universe !== "NIFTY50" && horizon === "SHORT_TERM";
   const includeCore50 = universe === "NIFTY50" || universe === "NIFTY100" || universe === "NIFTY500";
 
-  // Helper for apples-to-apples momentum/TA score when comparing NIFTY 50 vs Mid/Small caps without FA
-  const computeFairSt = (ta: number, rs: number, sent: number, annVol: number, liqTier: string) => {
-    const raw = 0.72 * ta + 0.22 * rs + 0.06 * sent;
-    const vPen = annVol > 0.35 ? Math.min(10, (annVol - 0.35) * 35) : 0;
+  const computeFairSt = (ta: number, rs: number, sent: number, annVol: number, liqTier: string, rsi: number | null) => {
+    const raw = 0.55 * ta + 0.30 * rs + 0.15 * sent;
+    const vPen = annVol > 0.38 ? Math.min(10, (annVol - 0.38) * 35) : 0;
+    const rPen = rsi != null && rsi > 72 ? Math.min(8, (rsi - 72) * 1.1) : 0;
     const lPen = liqTier === "LOW" ? 5 : 0;
-    return { score: r2(Math.max(0, Math.min(100, raw - vPen - lPen))), vPen: r2(vPen + lPen) };
+    return { score: r2(Math.max(0, Math.min(100, raw - vPen - rPen - lPen))), vPen: r2(vPen + rPen + lPen) };
   };
 
-  const clsFromScore = (sc: number, ta: number, rr: number, isSideways: boolean, hasFa: boolean) => {
-    if (horizon === "LONG_TERM" && !hasFa) return sc >= 66 ? "TA Watch (No FA)" : sc >= 50 ? "Watchlist" : "Avoid";
-    if (sc >= 68 && ta >= 62 && rr >= 1.4 && !isSideways) return "Strong Buy Candidate";
-    if (sc >= 59 && ta >= 54) return "Buy Candidate";
+  const computeFairLtFallback = (ta: number, rs: number, annVol: number, liqTier: string) => {
+    // Structural tilt favors lower volatility & durable trend over stretched momentum
+    const stabBonus = Math.max(-10, Math.min(12, (0.36 - annVol) * 45));
+    const lPen = liqTier === "LOW" ? 6 : 0;
+    return r2(Math.max(0, Math.min(100, 0.55 * ta + 0.25 * rs + 20 * 0.5 + stabBonus - lPen)));
+  };
+
+  const clsFromScore = (
+    sc: number,
+    ta: number,
+    rr: number,
+    isSideways: boolean,
+    hasFa: boolean,
+    catDelta: number
+  ) => {
+    if (horizon === "LONG_TERM" && !hasFa) {
+      if (catDelta <= -2.5) return "Watchlist (Neg News)";
+      return sc >= 65 ? "LT Watch (No FA)" : sc >= 50 ? "Watchlist" : "Avoid";
+    }
+    if (catDelta <= -3.0 && horizon === "SHORT_TERM") return "Watchlist (Neg News)";
+    if (sc >= 68 && ta >= 62 && rr >= 1.5 && !isSideways) return "Strong Buy Candidate";
+    if (sc >= 59 && ta >= 54 && rr >= 1.4 && !isSideways) return "Buy Candidate";
     if (sc >= 50) return "Watchlist";
     if (sc >= 41) return "Hold / Neutral";
     return "Avoid";
@@ -1301,11 +1487,32 @@ export function buildMergedPicks(
   if (includeCore50) {
     for (const st of Object.values(snap.stocks)) {
       const rec = horizon === "SHORT_TERM" ? st.short_term : st.long_term;
-      const fair = fairStMode
-        ? computeFairSt(st.technicals.technical_score, st.technicals.relative_strength_score, st.sentiment_score, st.technicals.annualized_volatility, st.technicals.liquidity_tier)
-        : null;
-      const icScore = icAdjMap?.[st.stock.symbol]?.ic_adj_score;
-      const finalScore = fair ? (icScore != null ? r2(0.55 * fair.score + 0.45 * icScore) : fair.score) : rec.ai_score;
+      const pipRow = icAdjMap?.[st.stock.symbol];
+      const catDelta = pipRow?.catalyst_delta ?? 0;
+      let finalScore = rec.ai_score;
+      let vPen = rec.volatility_penalty;
+
+      if (fairStMode) {
+        if (pipRow?.short_term_score != null) {
+          finalScore = r2(0.55 * pipRow.short_term_score + 0.45 * rec.ai_score);
+        } else {
+          const fair = computeFairSt(
+            st.technicals.technical_score,
+            st.technicals.relative_strength_score,
+            st.sentiment_score,
+            st.technicals.annualized_volatility,
+            st.technicals.liquidity_tier,
+            st.technicals.rsi_14
+          );
+          const icScore = pipRow?.st_ic_score ?? pipRow?.ic_adj_score;
+          finalScore = icScore != null ? r2(0.55 * fair.score + 0.45 * icScore) : fair.score;
+          vPen = fair.vPen;
+        }
+      } else if (horizon === "LONG_TERM" && catDelta !== 0) {
+        const adjLt = Math.max(-7, Math.min(4, catDelta * (catDelta < 0 ? 1.8 : 1.0)));
+        finalScore = r2(Math.max(0, Math.min(100, rec.ai_score + adjLt)));
+      }
+
       rows.push({
         symbol: st.stock.symbol,
         company_name: st.stock.name,
@@ -1320,12 +1527,13 @@ export function buildMergedPicks(
         fundamental_score: st.fundamentals.fundamental_score,
         sentiment_score: st.sentiment_score,
         relative_strength_score: st.technicals.relative_strength_score,
-        volatility_penalty: fair ? fair.vPen : rec.volatility_penalty,
+        volatility_penalty: vPen,
+        catalyst_delta: r2(catDelta),
         weekly_trend: st.technicals.weekly_trend,
         adtv_cr_20: st.technicals.adtv_cr_20,
         liquidity_tier: st.technicals.liquidity_tier,
-        classification: fair
-          ? clsFromScore(finalScore, st.technicals.technical_score, rec.risk_reward_ratio, st.technicals.trend_regime === "SIDEWAYS_CHOP", true)
+        classification: fairStMode
+          ? clsFromScore(finalScore, st.technicals.technical_score, rec.risk_reward_ratio, st.technicals.trend_regime === "SIDEWAYS_CHOP", true, catDelta)
           : rec.classification,
         confidence_level: rec.confidence_level,
         target_1: rec.target_1,
@@ -1333,6 +1541,9 @@ export function buildMergedPicks(
         upside_pct: rec.upside_pct,
         risk_reward_ratio: rec.risk_reward_ratio,
         stop_loss: rec.stop_loss,
+        hold_label: rec.hold_label,
+        hold_rationale: rec.hold_rationale,
+        hold_time_stop_days: rec.hold_time_stop_days,
       });
     }
   }
@@ -1348,10 +1559,54 @@ export function buildMergedPicks(
   for (const ex of Object.values(extCache)) {
     if (!allowExtBucket(ex.cap_bucket)) continue;
     if (snap.stocks[ex.symbol]) continue;
+    // Long-Term defaults to FA-verified stocks so raw TA-only names never impersonate Long-Term compounders
     if (horizon === "LONG_TERM" && faVerifiedOnly) continue;
-    const { score, vPen } = computeFairSt(ex.technical_score, ex.relative_strength_score, 50, ex.annualized_volatility, ex.liquidity_tier);
-    const icScore = icAdjMap?.[ex.symbol]?.ic_adj_score;
-    const finalScore = icScore != null ? r2(0.55 * score + 0.45 * icScore) : score;
+
+    const pipRow = icAdjMap?.[ex.symbol];
+    const catDelta = ex.catalyst_delta ?? pipRow?.catalyst_delta ?? 0;
+    const isSideways = ex.trend_regime === "SIDEWAYS_CHOP" || ex.trend_regime === "SIDEWAYS";
+
+    let finalScore = 50;
+    let vPen = 0;
+    if (horizon === "SHORT_TERM") {
+      if (ex.short_term_score != null) {
+        finalScore = ex.short_term_score;
+        vPen = r2(
+          (ex.annualized_volatility > 0.38 ? Math.min(10, (ex.annualized_volatility - 0.38) * 35) : 0) +
+            (ex.rsi_14 != null && ex.rsi_14 > 72 ? Math.min(8, (ex.rsi_14 - 72) * 1.1) : 0)
+        );
+      } else {
+        const fair = computeFairSt(ex.technical_score, ex.relative_strength_score, 50, ex.annualized_volatility, ex.liquidity_tier, ex.rsi_14);
+        const icSt = pipRow?.st_ic_score ?? pipRow?.ic_adj_score;
+        finalScore = icSt != null ? r2(0.55 * fair.score + 0.45 * icSt) : fair.score;
+        vPen = fair.vPen;
+      }
+    } else {
+      // Strictly separate Long-Term structural score (low vol + 200-DMA slope + 63D IC + catalyst tilt)
+      finalScore =
+        ex.long_term_score != null
+          ? ex.long_term_score
+          : pipRow?.long_term_score != null
+          ? pipRow.long_term_score
+          : computeFairLtFallback(ex.technical_score, ex.relative_strength_score, ex.annualized_volatility, ex.liquidity_tier);
+      vPen = r2(ex.annualized_volatility > 0.35 ? Math.min(10, (ex.annualized_volatility - 0.35) * 30) : 0);
+    }
+
+    const fallbackStHold = computeStHoldingPeriod(
+      ex.last_price,
+      ex.target_1,
+      ex.atr_14 || ex.last_price * 0.025,
+      ex.trend_regime,
+      ex.weekly_trend,
+      ex.rsi_14,
+      ex.rel_vol_20d ?? 1.0
+    );
+    const holdLabel = horizon === "SHORT_TERM" ? ex.hold_label || fallbackStHold.hold_label : ex.lt_hold_label || "12–24 mos (verify FA)";
+    const holdRationale =
+      horizon === "SHORT_TERM"
+        ? ex.hold_rationale || fallbackStHold.hold_rationale
+        : ex.lt_hold_rationale || "No verified fundamentals yet — check quarterly results before multi-year hold";
+
     rows.push({
       symbol: ex.symbol,
       company_name: ex.name,
@@ -1364,28 +1619,32 @@ export function buildMergedPicks(
       ai_score: finalScore,
       technical_score: ex.technical_score,
       fundamental_score: null,
-      sentiment_score: 50,
+      sentiment_score: r2(Math.max(10, Math.min(90, 50 + catDelta * 7))),
       relative_strength_score: ex.relative_strength_score,
       volatility_penalty: vPen,
+      catalyst_delta: r2(catDelta),
       weekly_trend: ex.weekly_trend,
       adtv_cr_20: ex.adtv_cr_20,
       liquidity_tier: ex.liquidity_tier,
-      classification: clsFromScore(finalScore, ex.technical_score, ex.risk_reward_ratio, ex.trend_regime === "SIDEWAYS_CHOP", false),
-      confidence_level: ex.liquidity_tier === "LOW" ? "Low" : "Medium",
+      classification: clsFromScore(finalScore, ex.technical_score, ex.risk_reward_ratio, isSideways, false, catDelta),
+      confidence_level: ex.liquidity_tier === "LOW" || horizon === "LONG_TERM" ? "Low" : "Medium",
       target_1: ex.target_1,
       fair_value_mid: null,
       upside_pct: ex.upside_pct,
       risk_reward_ratio: ex.risk_reward_ratio,
       stop_loss: ex.stop_loss,
+      hold_label: holdLabel,
+      hold_rationale: holdRationale,
+      hold_time_stop_days: horizon === "SHORT_TERM" ? ex.hold_time_stop_days ?? fallbackStHold.hold_time_stop_days : undefined,
     });
   }
 
-  // 3. Pinned Custom Stocks (e.g. MCLEODRUSS)
+  // 3. Pinned Custom Stocks (e.g. MCLEODRUSS) — now properly uses horizon-specific record!
   for (const sym of pinnedSymbols) {
     const cs = customStocks[sym];
     if (!cs || snap.stocks[sym] || extCache[sym]) continue;
     if (horizon === "LONG_TERM" && faVerifiedOnly && !cs.fundamentals.has_fundamentals) continue;
-    const { score, vPen } = computeFairSt(cs.technicals.technical_score, cs.technicals.relative_strength_score, 50, cs.technicals.annualized_volatility, cs.technicals.liquidity_tier);
+    const rec = horizon === "SHORT_TERM" ? cs.short_term : cs.long_term;
     rows.push({
       symbol: cs.stock.symbol,
       company_name: cs.stock.name,
@@ -1395,22 +1654,26 @@ export function buildMergedPicks(
       is_custom: true,
       current_price: cs.stock.last_price,
       day_change_pct: cs.stock.day_change_pct,
-      ai_score: cs.fundamentals.has_fundamentals && horizon === "LONG_TERM" ? cs.long_term.ai_score : score,
+      ai_score: rec.ai_score,
       technical_score: cs.technicals.technical_score,
       fundamental_score: cs.fundamentals.has_fundamentals ? cs.fundamentals.fundamental_score : null,
-      sentiment_score: 50,
+      sentiment_score: cs.sentiment_score,
       relative_strength_score: cs.technicals.relative_strength_score,
-      volatility_penalty: vPen,
+      volatility_penalty: rec.volatility_penalty,
+      catalyst_delta: 0,
       weekly_trend: cs.technicals.weekly_trend,
       adtv_cr_20: cs.technicals.adtv_cr_20,
       liquidity_tier: cs.technicals.liquidity_tier,
-      classification: cs.short_term.classification,
-      confidence_level: cs.short_term.confidence_level,
-      target_1: cs.short_term.target_1,
+      classification: rec.classification,
+      confidence_level: rec.confidence_level,
+      target_1: rec.target_1,
       fair_value_mid: cs.fundamentals.has_fundamentals ? cs.long_term.fair_value_mid : null,
-      upside_pct: cs.short_term.upside_pct,
-      risk_reward_ratio: cs.short_term.risk_reward_ratio,
-      stop_loss: cs.short_term.stop_loss,
+      upside_pct: rec.upside_pct,
+      risk_reward_ratio: rec.risk_reward_ratio,
+      stop_loss: rec.stop_loss,
+      hold_label: rec.hold_label,
+      hold_rationale: rec.hold_rationale,
+      hold_time_stop_days: rec.hold_time_stop_days,
     });
   }
 

@@ -145,7 +145,7 @@ export default function App() {
   const [horizon, setHorizon] = useState<"SHORT_TERM" | "LONG_TERM">("SHORT_TERM");
   const [sortBy, setSortBy] = useState<"score" | "upside" | "risk">("score");
   const [sectorFilter, setSectorFilter] = useState<string>("ALL");
-  const [faVerifiedOnly, setFaVerifiedOnly] = useState(false);
+  const [faVerifiedOnly, setFaVerifiedOnly] = useState(true);
 
   // Universal NSE/BSE Search
   const [search, setSearch] = useState("");
@@ -573,7 +573,7 @@ export default function App() {
               top5
                 .map(
                   (r, i) =>
-                    `${i + 1}. ${r.symbol} [${capLabel(r.cap_bucket)}] — ₹${r.current_price} | ${r.ai_score}/100 (${r.classification})\n   T1 ₹${r.target_1} | SL ₹${r.stop_loss} | R:R ${r.risk_reward_ratio}x | Wk: ${r.weekly_trend} | ADTV ₹${r.adtv_cr_20} Cr`
+                    `${i + 1}. ${r.symbol} [${capLabel(r.cap_bucket)}] — ₹${r.current_price} | ${r.ai_score}/100 (${r.classification})\n   T1 ₹${r.target_1} | SL ₹${r.stop_loss} | R:R ${r.risk_reward_ratio}x | Hold ${r.hold_label} | ADTV ₹${r.adtv_cr_20} Cr`
                 )
                 .join("\n"),
             meta: `Multi-cap apples-to-apples TA+RS (${store.settings.scanUniverse})`,
@@ -938,9 +938,11 @@ export default function App() {
                     {mergedPicksAll.length} Stocks Ranked ({store.settings.scanUniverse})
                   </Text>
                   <Text style={[styles.mutedSmall, { fontSize: 10.5 }]}>
-                    {horizon === "SHORT_TERM" && store.settings.scanUniverse !== "NIFTY50"
-                      ? "Apples-to-apples TA + RS + Liquidity ranking (no N50 FA bias)"
-                      : "Multi-factor ranking with ADTV & weekly trend filter"}
+                    {horizon === "SHORT_TERM"
+                      ? "Swing setup: TA + 21D IC + RS + News • R:R≥1.4x gate • ATR hold window"
+                      : faVerifiedOnly
+                      ? "FA-verified compounders (Valuation + ROE + Growth + LT Trend)"
+                      : "LT structural (63D IC + 200-DMA slope + lower vol; TA-only flagged)"}
                   </Text>
                 </View>
                 {store.settings.scanUniverse !== "NIFTY50" ? (
@@ -1011,6 +1013,13 @@ export default function App() {
                             {r.has_fundamentals ? "TA+FA" : "TA-ONLY"}
                           </Text>
                         </View>
+                        {r.catalyst_delta !== 0 ? (
+                          <View style={[styles.miniTag, { backgroundColor: r.catalyst_delta > 0 ? colors.greenSoft : colors.redSoft, marginLeft: 4 }]}>
+                            <Text style={{ fontSize: 8.5, color: r.catalyst_delta > 0 ? colors.green : colors.red, fontWeight: "700" }}>
+                              N {r.catalyst_delta > 0 ? "+" : ""}{r.catalyst_delta.toFixed(1)}
+                            </Text>
+                          </View>
+                        ) : null}
                       </View>
                       <Text style={styles.mutedSmall} numberOfLines={1}>{r.company_name} • {r.sector}</Text>
                     </View>
@@ -1031,10 +1040,20 @@ export default function App() {
                   </View>
                   <View style={[styles.rowBetween, { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: colors.border }]}>
                     <Text style={styles.mutedSmall}>
-                      T {Math.round(r.technical_score)} • RS {Math.round(r.relative_strength_score)} • Wk {r.weekly_trend === "BULLISH" ? "↑" : r.weekly_trend === "BEARISH" ? "↓" : "→"} • ₹{Math.round(r.adtv_cr_20)}Cr
+                      {horizon === "SHORT_TERM"
+                        ? `T ${Math.round(r.technical_score)} • RS ${Math.round(r.relative_strength_score)} • R:R ${r.risk_reward_ratio}x`
+                        : `F ${r.fundamental_score != null ? Math.round(r.fundamental_score) : "—"} • T ${Math.round(r.technical_score)} • Wk ${r.weekly_trend === "BULLISH" ? "↑" : r.weekly_trend === "BEARISH" ? "↓" : "→"}`}
                     </Text>
                     <Text style={styles.mutedSmall}>
-                      {horizon === "SHORT_TERM" ? `T1 ${fmtINR(r.target_1)}` : r.fair_value_mid ? `FV ${fmtINR(r.fair_value_mid)}` : "No FA"}
+                      {horizon === "SHORT_TERM" ? `T1 ${fmtINR(r.target_1)} | SL ${fmtINR(r.stop_loss)}` : r.fair_value_mid ? `FV ${fmtINR(r.fair_value_mid)}` : "No FA"}
+                    </Text>
+                  </View>
+                  <View style={{ marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: "rgba(148,163,184,0.12)" }}>
+                    <Text style={{ color: colors.blue, fontSize: 10.5, fontWeight: "700" }}>
+                      Hold: {r.hold_label}
+                    </Text>
+                    <Text style={[styles.mutedSmall, { fontSize: 10 }]} numberOfLines={2}>
+                      {r.hold_rationale}
                     </Text>
                   </View>
                 </TouchableOpacity>
@@ -1135,6 +1154,8 @@ export default function App() {
                 <Text style={[styles.mutedSmall, { fontWeight: "700", color: badgeBg(detail.short_term.classification).fg }]}>{detail.short_term.classification}</Text>
                 <Text style={styles.mutedSmall}>T1: {fmtINR(detail.short_term.target_1)} • T2: {fmtINR(detail.short_term.target_2)}</Text>
                 <Text style={[styles.mutedSmall, { color: colors.red }]}>SL: {fmtINR(detail.short_term.stop_loss)} • R:R {detail.short_term.risk_reward_ratio}x</Text>
+                <Text style={[styles.mutedSmall, { color: colors.blue, fontWeight: "700", marginTop: 4 }]}>Hold: {detail.short_term.hold_label}</Text>
+                <Text style={[styles.mutedSmall, { fontSize: 9.5 }]}>{detail.short_term.hold_rationale}</Text>
               </View>
               <View style={[styles.card, { flex: 1, marginLeft: 6 }]}>
                 <Text style={styles.cardTitle}>Long-Term</Text>
@@ -1142,6 +1163,8 @@ export default function App() {
                 <Text style={[styles.mutedSmall, { fontWeight: "700", color: badgeBg(detail.long_term.classification).fg }]}>{detail.long_term.classification}</Text>
                 <Text style={styles.mutedSmall}>FV: {detail.fundamentals.has_fundamentals ? fmtINR(detail.long_term.fair_value_mid) : "No FA Key"}</Text>
                 <Text style={styles.mutedSmall}>Conviction: {Math.round(detail.long_term.conviction_score)}/100</Text>
+                <Text style={[styles.mutedSmall, { color: colors.blue, fontWeight: "700", marginTop: 4 }]}>Hold: {detail.long_term.hold_label}</Text>
+                <Text style={[styles.mutedSmall, { fontSize: 9.5 }]}>{detail.long_term.hold_rationale}</Text>
               </View>
             </View>
 

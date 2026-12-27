@@ -36,7 +36,7 @@ jobs:
           REPLICATE_API_TOKEN: ${{ secrets.REPLICATE_API_TOKEN }}
           REPLICATE_MODEL: ${{ secrets.REPLICATE_MODEL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: python pipeline/quant_pipeline.py --range 5y --enrich 35
+        run: python pipeline/quant_pipeline.py --range 5y --enrich 45
 
       - name: Commit updated snapshot, IC report & forward ledger
         run: |

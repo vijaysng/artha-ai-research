@@ -489,7 +489,7 @@ def batch_apply_llm_synthesis(enrichments: Dict[str, Dict[str, Any]], batch_size
 
     return {"providers": active_providers, "batches": num_batches, "stocks_synthesized": synthesized}
 
-def try_nse_filing_metadata(session: requests.Session, symbol: str) -> Optional[Dict[str, str]]:
+def try_nse_filing_metadata(session: requests.Session, symbol: str) -> Optional[Dict[str, Any]]:
     try:
         r = session.get(
             f"https://www.nseindia.com/api/corporates-financial-results?index=equities&symbol={symbol}&period=Quarterly",
@@ -500,14 +500,28 @@ def try_nse_filing_metadata(session: requests.Session, symbol: str) -> Optional[
         rows = r.json()
         if not isinstance(rows, list) or not rows:
             return None
+        def _parse_dt(val: str) -> datetime:
+            for fmt in ("%d-%b-%Y", "%d-%b-%Y %H:%M", "%Y-%m-%d"):
+                try:
+                    return datetime.strptime((val or "").strip(), fmt).replace(tzinfo=timezone.utc)
+                except ValueError:
+                    continue
+            return datetime(1970, 1, 1, tzinfo=timezone.utc)
         cons = [x for x in rows if x.get("consolidated") == "Consolidated"]
-        pick = (cons or rows)[0]
+        pool = cons or rows
+        pool.sort(key=lambda x: _parse_dt(str(x.get("toDate") or "")), reverse=True)
+        pick = pool[0]
+        p_end_str = str(pick.get("toDate") or "")
+        p_end_dt = _parse_dt(p_end_str)
+        age_days = (datetime.now(timezone.utc) - p_end_dt).days if p_end_dt.year > 1970 else 9999
         return {
-            "period_end": str(pick.get("toDate") or ""),
+            "period_end": p_end_str,
             "filing_date": str(pick.get("filingDate") or ""),
             "consolidated": str(pick.get("consolidated") or ""),
             "audited": str(pick.get("audited") or ""),
             "xbrl_url": str(pick.get("xbrl") or ""),
+            "is_stale": age_days > 180,
+            "age_days": age_days if age_days < 9000 else None,
         }
     except Exception:
         return None

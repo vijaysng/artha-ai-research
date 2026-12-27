@@ -58,6 +58,23 @@ export interface ExtStockSummary {
   upside_pct: number;
   downside_pct: number;
   risk_reward_ratio: number;
+  lt_structural_score?: number;
+  short_term_score?: number;
+  long_term_score?: number;
+  st_ic_score?: number;
+  lt_ic_score?: number;
+  catalyst_delta?: number;
+  catalyst_conflict?: boolean;
+  dist_200dma_pct?: number;
+  rel_vol_20d?: number;
+  max_drawdown_1y?: number;
+  hold_days_min?: number;
+  hold_days_max?: number;
+  hold_time_stop_days?: number;
+  hold_label?: string;
+  hold_rationale?: string;
+  lt_hold_label?: string;
+  lt_hold_rationale?: string;
   fetched_at: string;
 }
 
@@ -65,9 +82,31 @@ export interface PipelineSnapshotPayload {
   generated_at: string;
   universe_size: number;
   macro?: MacroRegime;
-  ic_calibration?: Array<{ factor: string; ic_21d: number; ic_63d: number; t_stat_21d: number; weight_suggested: number }>;
+  ic_calibration?: Array<{
+    factor: string;
+    bucket?: string;
+    ic_21d: number;
+    ic_63d: number;
+    t_stat_21d: number;
+    t_stat_63d?: number;
+    stat_significant?: boolean;
+    weight_suggested: number;
+    weight_lt_suggested?: number;
+  }>;
   extended_picks?: ExtStockSummary[];
-  core_scores?: Record<string, { ic_adj_score: number; technical_score: number }>;
+  core_scores?: Record<
+    string,
+    {
+      ic_adj_score: number;
+      st_ic_score?: number;
+      lt_ic_score?: number;
+      short_term_score?: number;
+      long_term_score?: number;
+      technical_score: number;
+      lt_structural_score?: number;
+      catalyst_delta?: number;
+    }
+  >;
   fundamental_enrichments?: Record<string, any>;
   forward_summary?: { total: number; avg_excess_pct: number; hit_rate_pct: number };
 }
@@ -221,14 +260,24 @@ export async function scanExtendedUniverse(
         const atr = ta.atr_14 || last.close * 0.022;
         const sup = ta.support_levels[0] || last.close * 0.94;
         const res = ta.resistance_levels[0] || last.close * 1.07;
-        const entryLow = r2(Math.max(last.close - 0.65 * atr, sup * 1.005));
-        const entryHigh = r2(last.close + 0.25 * atr);
-        const sl = r2(Math.max(Math.min(sup * 0.985, last.close - 1.6 * atr), last.close * 0.87));
-        const t1 = r2(Math.max(res, last.close + 2.0 * atr));
-        const t2 = r2(Math.max(t1 + 1.5 * atr, last.close + 3.4 * atr));
+        const low10 = Math.min(...bars.slice(-10).map((b) => b.low));
+        const sl = r2(Math.max(last.close * 0.90, last.close - 2.0 * atr, Math.min(last.close - 1.2 * atr, low10 * 0.992)));
+        const riskUnit = Math.max(last.close - sl, last.close * 0.02);
+        const isOverext = (ta.rsi_14 ?? 50) > 72;
+        const entryLow = r2(isOverext ? last.close - 1.1 * atr : Math.max(last.close - 0.65 * atr, low10 * 1.002));
+        const entryHigh = r2(isOverext ? last.close - 0.15 * atr : last.close + 0.25 * atr);
+        const t1 = r2(Math.max(last.close + 2.5 * atr, last.close + 1.6 * riskUnit, res > last.close + 1.8 * atr ? res : 0));
+        const t2 = r2(Math.max(t1 + 1.5 * atr, last.close + 4.0 * atr));
         const up = r2(((t1 - last.close) / Math.max(last.close, 1)) * 100);
         const dn = r2(((last.close - sl) / Math.max(last.close, 1)) * 100);
-        const rr = r2(Math.max(0.1, (t1 - last.close) / Math.max(last.close - sl, last.close * 0.02)));
+        const rr = r2(Math.max(0.1, (t1 - last.close) / riskUnit));
+        const distAtr = Math.max(0.8, (t1 - last.close) / Math.max(atr, last.close * 0.005));
+        const speed = ta.trend_regime === "UPTREND" && ta.weekly_trend === "BULLISH" ? 1.0 : ta.trend_regime === "UPTREND" ? 0.85 : 0.7;
+        const estDays = (distAtr * 3.5) / speed + (isOverext ? 4.5 : 0);
+        const hMin = Math.max(4, Math.min(30, Math.round(estDays * 0.65)));
+        const hMax = Math.max(hMin + 4, Math.min(55, Math.round(estDays * 1.55)));
+        const hStop = Math.max(10, Math.min(65, Math.round(hMax * 1.35)));
+        const ltHoldLabel = ta.annualized_volatility <= 0.28 && ta.weekly_trend === "BULLISH" ? "18–36 mos (6–12 qtrs)" : "12–24 mos (4–8 qtrs)";
 
         next[c.symbol] = {
           symbol: c.symbol,
@@ -265,6 +314,13 @@ export async function scanExtendedUniverse(
           upside_pct: up,
           downside_pct: dn,
           risk_reward_ratio: rr,
+          hold_days_min: hMin,
+          hold_days_max: hMax,
+          hold_time_stop_days: hStop,
+          hold_label: `${hMin}–${hMax} td (~${Math.max(1, Math.round(hMin / 5))}–${Math.max(1, Math.round(hMax / 5))} wks)`,
+          hold_rationale: `${distAtr.toFixed(1)}×ATR to T1 • ${ta.trend_regime.replace(/_/g, " ")}${isOverext ? " + pullback buffer" : ""} • Time-stop ${hStop} td`,
+          lt_hold_label: ltHoldLabel,
+          lt_hold_rationale: `Requires FA verification & quarterly review (${Math.round(ta.annualized_volatility * 100)}% vol)`,
           fetched_at: new Date().toISOString(),
         };
         hits++;

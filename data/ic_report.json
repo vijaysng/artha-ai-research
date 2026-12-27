@@ -1,97 +1,142 @@
 {
-  "generated_at": "2026-12-27T17:43:09.105090+00:00",
+  "generated_at": "2026-12-27T18:53:05.148769+00:00",
   "universe_size": 496,
   "range": "5y",
   "ic_calibration": [
     {
       "factor": "prox_52w_high",
+      "bucket": "trend",
       "ic_21d": 0.0273,
       "ic_63d": 0.0577,
       "t_stat_21d": 1.49,
+      "t_stat_63d": 2.44,
       "samples_21d": 48,
+      "samples_63d": 16,
       "positive_pct": 56.2,
       "active": true,
-      "weight_suggested": 0.1902
+      "stat_significant": false,
+      "weight_suggested": 0.1328,
+      "weight_lt_suggested": 0.1233
     },
     {
       "factor": "sma200_ratio",
+      "bucket": "trend",
       "ic_21d": 0.025,
       "ic_63d": 0.0602,
       "t_stat_21d": 1.34,
+      "t_stat_63d": 2.29,
       "samples_21d": 48,
+      "samples_63d": 16,
       "positive_pct": 64.6,
       "active": true,
-      "weight_suggested": 0.1739
+      "stat_significant": false,
+      "weight_suggested": 0.1214,
+      "weight_lt_suggested": 0.1287
     },
     {
       "factor": "rel_vol_20d",
+      "bucket": "volume",
       "ic_21d": 0.0129,
       "ic_63d": -0.0091,
       "t_stat_21d": 1.34,
+      "t_stat_63d": -0.73,
       "samples_21d": 48,
+      "samples_63d": 16,
       "positive_pct": 56.2,
       "active": true,
-      "weight_suggested": 0.0898
+      "stat_significant": false,
+      "weight_suggested": 0.15,
+      "weight_lt_suggested": 0.0
     },
     {
       "factor": "sma50_ratio",
+      "bucket": "trend",
       "ic_21d": 0.0197,
       "ic_63d": 0.0545,
       "t_stat_21d": 1.26,
+      "t_stat_63d": 2.69,
       "samples_21d": 48,
+      "samples_63d": 16,
       "positive_pct": 60.4,
       "active": true,
-      "weight_suggested": 0.1372
+      "stat_significant": false,
+      "weight_suggested": 0.0958,
+      "weight_lt_suggested": 0.1164
     },
     {
       "factor": "ret_1m",
+      "bucket": "momentum",
       "ic_21d": 0.0163,
       "ic_63d": 0.0488,
       "t_stat_21d": 1.1,
+      "t_stat_63d": 3.0,
       "samples_21d": 48,
+      "samples_63d": 16,
       "positive_pct": 54.2,
       "active": true,
-      "weight_suggested": 0.1135
+      "stat_significant": false,
+      "weight_suggested": 0.1188,
+      "weight_lt_suggested": 0.1158
     },
     {
       "factor": "mom_6m_skip1m",
+      "bucket": "momentum",
       "ic_21d": 0.0173,
       "ic_63d": 0.0277,
       "t_stat_21d": 0.92,
+      "t_stat_63d": 1.19,
       "samples_21d": 48,
+      "samples_63d": 16,
       "positive_pct": 60.4,
       "active": true,
-      "weight_suggested": 0.1206
+      "stat_significant": false,
+      "weight_suggested": 0.1261,
+      "weight_lt_suggested": 0.0657
     },
     {
       "factor": "ret_3m",
+      "bucket": "momentum",
       "ic_21d": 0.0144,
       "ic_63d": 0.0344,
       "t_stat_21d": 0.88,
+      "t_stat_63d": 1.42,
       "samples_21d": 48,
+      "samples_63d": 16,
       "positive_pct": 60.4,
       "active": true,
-      "weight_suggested": 0.1005
+      "stat_significant": false,
+      "weight_suggested": 0.1051,
+      "weight_lt_suggested": 0.0817
     },
     {
       "factor": "rsi_14",
+      "bucket": "oscillator",
       "ic_21d": 0.0106,
       "ic_63d": 0.0477,
       "t_stat_21d": 0.79,
+      "t_stat_63d": 2.4,
       "samples_21d": 48,
+      "samples_63d": 16,
       "positive_pct": 56.2,
       "active": true,
-      "weight_suggested": 0.0742
+      "stat_significant": false,
+      "weight_suggested": 0.15,
+      "weight_lt_suggested": 0.0526
     },
     {
       "factor": "low_vol",
+      "bucket": "stability",
       "ic_21d": -0.0154,
       "ic_63d": -0.0397,
       "t_stat_21d": -0.65,
+      "t_stat_63d": -0.92,
       "samples_21d": 48,
+      "samples_63d": 16,
       "positive_pct": 50.0,
       "active": false,
-      "weight_suggested": 0.0
+      "stat_significant": false,
+      "weight_suggested": 0.0,
+      "weight_lt_suggested": 0.3158
     }
   ],
   "macro": {
