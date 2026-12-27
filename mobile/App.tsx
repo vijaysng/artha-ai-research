@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  BackHandler,
   Linking,
   SafeAreaView,
   ScrollView,
@@ -116,6 +117,29 @@ export default function App() {
 
   const [tab, setTab] = useState<Tab>("market");
   const [symbol, setSymbol] = useState("ICICIBANK");
+  const navStackRef = useRef<Array<{ tab: Tab; symbol: string }>>([]);
+  const tabRef = useRef<Tab>("market");
+  const symbolRef = useRef("ICICIBANK");
+  const searchRef = useRef("");
+
+  const navigate = (nextTab: Tab, nextSymbol?: string) => {
+    const curTab = tabRef.current;
+    const curSym = symbolRef.current;
+    const targetSym = nextSymbol ? nextSymbol.toUpperCase() : curSym;
+    if (curTab === nextTab && curSym === targetSym) return;
+    const stack = navStackRef.current;
+    const last = stack[stack.length - 1];
+    if (!last || last.tab !== curTab || last.symbol !== curSym) {
+      stack.push({ tab: curTab, symbol: curSym });
+      if (stack.length > 25) stack.shift();
+    }
+    if (nextSymbol) {
+      symbolRef.current = targetSym;
+      setSymbol(targetSym);
+    }
+    tabRef.current = nextTab;
+    setTab(nextTab);
+  };
 
   // Picks filters
   const [horizon, setHorizon] = useState<"SHORT_TERM" | "LONG_TERM">("SHORT_TERM");
@@ -134,6 +158,43 @@ export default function App() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [isScanningExt, setIsScanningExt] = useState(false);
   const [isSyncingFund, setIsSyncingFund] = useState(false);
+
+  useEffect(() => {
+    tabRef.current = tab;
+  }, [tab]);
+
+  useEffect(() => {
+    symbolRef.current = symbol;
+  }, [symbol]);
+
+  useEffect(() => {
+    searchRef.current = search;
+  }, [search]);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (searchRef.current.trim().length > 0) {
+        setSearch("");
+        setRemoteHits([]);
+        return true;
+      }
+      const prev = navStackRef.current.pop();
+      if (prev) {
+        symbolRef.current = prev.symbol;
+        tabRef.current = prev.tab;
+        setSymbol(prev.symbol);
+        setTab(prev.tab);
+        return true;
+      }
+      if (tabRef.current !== "market") {
+        tabRef.current = "market";
+        setTab("market");
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, []);
 
   // Stock Detail overlays & per-stock live news
   const [showSMA200, setShowSMA200] = useState(true);
@@ -370,10 +431,9 @@ export default function App() {
 
   const openStock = async (sym: string, nameHint?: string) => {
     const upper = sym.toUpperCase();
-    setSymbol(upper);
     setSearch("");
     setRemoteHits([]);
-    setTab("detail");
+    navigate("detail", upper);
     // Lazy-load full 2y/5y candlestick bars if user taps an extended NIFTY 500 stock not in core 50!
     if (!snap.stocks[upper] && !customStocks[upper]) {
       setLoadingCustomSym(upper);
@@ -408,10 +468,9 @@ export default function App() {
       const analyzed = await analyzeCustomStock(hit, snap.benchBars, store.settings, store.cachedFundamentals[hit.symbol]);
       if (analyzed) {
         setCustomStocks((prev) => ({ ...prev, [hit.symbol]: analyzed }));
-        setSymbol(hit.symbol);
         setSearch("");
         setRemoteHits([]);
-        setTab("detail");
+        navigate("detail", hit.symbol);
         setSyncMsg(`Loaded real EOD analysis for ${hit.symbol} (${hit.exchange})`);
       } else {
         setSyncMsg(`Could not load bars for ${hit.yahooTicker}`);
@@ -650,7 +709,7 @@ export default function App() {
             onPress={() => {
               setDraft(store.settings);
               setSettingsMsg("");
-              setTab("settings");
+              navigate("settings");
             }}
           >
             <Text style={[styles.hdrBtnText, tab === "settings" && { color: colors.green }]}>Settings</Text>
@@ -1532,7 +1591,7 @@ export default function App() {
           ["portfolio", "Portfolio"],
           ["backtest", "Backtest"],
         ] as const).map(([key, label]) => (
-          <TouchableOpacity key={key} style={styles.tabItem} onPress={() => setTab(key)}>
+          <TouchableOpacity key={key} style={styles.tabItem} onPress={() => navigate(key)}>
             <Text style={{ fontSize: 11, color: tab === key ? colors.green : colors.textDim, fontWeight: tab === key ? "700" : "500" }}>{label}</Text>
           </TouchableOpacity>
         ))}

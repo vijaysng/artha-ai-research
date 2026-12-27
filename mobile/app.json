@@ -2,7 +2,7 @@
   "expo": {
     "name": "ArthaAI Research",
     "slug": "artha-ai-research",
-    "version": "3.3.0",
+    "version": "3.3.1",
     "icon": "./assets/icon.png",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
@@ -16,7 +16,7 @@
     },
     "android": {
       "package": "com.arthaai.research",
-      "versionCode": 8,
+      "versionCode": 9,
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#0B1016"
