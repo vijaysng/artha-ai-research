@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Fundamental News & Published Financials Enricher for ArthaAI Nightly Pipeline.
-Zero fabrication, zero WAF bypasses:
-  1. Company-specific Google News RSS (zero-key, reliable) -> Fundamental Catalyst Score (-10..+10).
-  2. Published Financial Statements via FMP Stable API (optional FMP_API_KEY env var):
-       income-statement, balance-sheet-statement, cash-flow-statement -> OCF/PAT, FCF, Interest Cov, YoY growth.
-  3. Alpha Vantage quarterly EPS surprise vs estimates (optional ALPHA_VANTAGE_API_KEY env var).
-  4. Optional structured LLM synthesis (GEMINI_API_KEY / OPENAI_API_KEY) on actual news + statement metrics.
-  5. Best-effort official NSE quarterly filing metadata (gracefully skipped if NSE returns 403/timeout).
+Fundamental News & Published Financials Enricher for ArthaAI Nightly Pipeline (v3.2.2).
+Precision-hardened after auditing live NIFTY 500 JSON output:
+  - Strict word-boundary regex (fixes 'ban' matching 'urban'/'bank', 'fine' matching 'refined').
+  - Domain-accurate Indian pharma USFDA rules (approval/VAI = bullish; observations/OAI/483 = bearish).
+  - Negative/loss-first priority (prevents 'loss swells 57X; revenue jumps 43%' from firing earnings_beat).
+  - Aggressive boilerplate filter (IEPF, ex-dividend, postal ballot, Forecasts, Estimates, listicles).
+  - Per-category deduplication (5 headlines on the same bonus/split count ONCE, not +10 pts!).
+  - Honest lexicon clamp [-5.0, +5.0]; full [-12, +12] reserved for FMP/AV statements + LLM synthesis.
 """
 from __future__ import annotations
 
@@ -16,24 +16,65 @@ import json
 import math
 import os
 import re
-import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; ArthaAI-Research/3.1)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; ArthaAI-Research/3.2.2)"}
 
-CATALYST_RULES = [
-    ("earnings_beat", ["beats estimates", "record profit", "profit jumps", "profit surges", "pat rises", "net profit up", "strong q", "revenue jumps", "margin expands", "raises guidance"], +3.5),
-    ("order_growth", ["order win", "wins order", "bagged order", "mega deal", "capex plan", "capacity expansion", "new contract", "strategic partnership", "acquisition"], +2.5),
-    ("capital_return", ["dividend", "buyback", "bonus issue", "upgraded rating", "rating upgrade", "upgrade", "outperform"], +2.0),
-    ("earnings_miss", ["misses estimates", "profit falls", "profit drops", "pat falls", "net loss", "loss widens", "weak q", "revenue falls", "margin pressure", "cuts guidance", "guidance cut"], -3.8),
-    ("regulatory_risk", ["usfda", "form 483", "sebi order", "sebi notice", "penalty", "fine", "ban", "tax demand", "raid", "investigation", "fraud", "default", "downgrade", "downgraded"], -4.5),
-    ("governance_risk", ["auditor resigns", "cfo resigns", "ceo resigns", "pledge", "qip", "dilution", "promoters sell", "stake sale", "insider"], -3.2),
+NOISE_PATTERNS = re.compile(
+    r"(share price today|stock price today|live nse:|stock price & chart|share price, stock price|"
+    r"postal ballot|iepf|unclaimed dividend|goes ex-dividend|trades ex-dividend|ex-dividend|"
+    r"record date|trading window|board meeting intimation|estimates\s*[–—-]|"
+    r"forecast\s*[—–-]|price target\s*[—–-]|prediction for 20\d\d|"
+    r"stock forecast|analyst predictions|results outlook|report preview|"
+    r"stocks to watch|stocks to buy|could enter large-cap|esg score)",
+    flags=re.I,
+)
+
+# Evaluated in priority order: bearish/caution checked BEFORE bullish to avoid false beats!
+CATALYST_REGEX_RULES: List[Tuple[str, re.Pattern[str], float]] = [
+    ("regulatory_risk", re.compile(
+        r"\b(observations?\s+from\s+usfda|usfda\s+(observations?|warning\s+letter|import\s+alert|oai|action|refuses?|rejects?)|"
+        r"form\s*483|sebi\s+(order|notice|ban|penalty|fine|bars?|probe)|"
+        r"tax\s+demand|penalty|fraud|scam|default(?:s|ed|ing)?|insolvency|nclt|"
+        r"downgrad(?:e|ed|es|ing))\b", re.I
+    ), -3.5),
+    ("earnings_miss", re.compile(
+        r"\b(miss(?:es|ed)?\s+estimates?|profit\s+(falls?|drops?|slumps?|declines?|plunges?)|"
+        r"pat\s+(falls?|drops?|slumps?|declines?)|net\s+loss|loss\s+(widens?|swells?|expands?|jumps?)|"
+        r"revenue\s+(falls?|drops?|declines?)|margin\s+pressure|cuts?\s+guidance|guidance\s+cut|"
+        r"issues?\s+underlying.{0,25}earnings|concerns?\s+over.{0,20}earnings)\b", re.I
+    ), -3.2),
+    ("governance_risk", re.compile(
+        r"\b(auditor\s+resigns?|cfo\s+resigns?|ceo\s+resigns?|md\s+resigns?|"
+        r"promoters?\s+sell\w*|stake\s+sale|pledge\s+invoked|high\s+pledge|qip|dilution)\b", re.I
+    ), -2.5),
+    ("regulatory_approval", re.compile(
+        r"\b(final\s+usfda\s+approval|tentative\s+usfda\s+approval|usfda\s+approv(?:es|al)|"
+        r"secures?\s+vai|gets?\s+vai|eir\s+from\s+usfda|zero\s+observations?|no\s+observations?)\b", re.I
+    ), +2.5),
+    ("earnings_beat", re.compile(
+        r"\b(beat(?:s|ing)?\s+estimates?|exceed(?:s|ed)?\s+expectations?|"
+        r"record\b.{0,22}\b(profit|revenue|ebitda|sales)|"
+        r"(net\s+profit|pat)\s+(jumps?|surges?|rises?|soars?|doubles?)|"
+        r"profit\s+(jumps?|surges?|rises?|soars?)|margins?\s+expand(?:s|ed)?|"
+        r"rais(?:es|ed)\s+guidance|strong\s+q[1-4]\s+(earnings|results|profit))\b", re.I
+    ), +3.0),
+    ("order_growth", re.compile(
+        r"\b(order\s+win|wins?\s+order|bagged?\s+order|mega\s+deal|capex\s+plan|"
+        r"capacity\s+expansion|new\s+contract|buys?\s+\w+\s+firm|acquisition|acquires?)\b", re.I
+    ), +2.0),
+    ("capital_return", re.compile(
+        r"\b(buyback|interim\s+dividend|dividend\s+declared|dividend\s+hike|special\s+dividend|"
+        r"bonus\s+issue|stock\s+split|rating\s+upgrade|upgrades?\s+rating|raises?\s+target)\b", re.I
+    ), +1.5),
 ]
+
+STOP_NAME_WORDS = {"ltd", "limited", "india", "indian", "the", "of", "and", "company", "corp", "corporation", "industries", "holdings", "enterprises"}
 
 def _r2(v: Optional[float]) -> Optional[float]:
     if v is None:
@@ -49,17 +90,35 @@ def _clean_text(s: str) -> str:
     s = html.unescape(s)
     return re.sub(r"\s+", " ", s).strip()
 
+def _is_relevant_to_company(title: str, symbol: str, company_name: str) -> bool:
+    low = title.lower()
+    if re.search(rf"\b{re.escape(symbol.lower())}\b", low):
+        return True
+    tokens = [t for t in re.findall(r"[a-z]{3,}", company_name.lower()) if t not in STOP_NAME_WORDS]
+    return any(re.search(rf"\b{re.escape(t)}", low) for t in tokens[:2]) if tokens else True
+
+def score_headline_catalyst(title: str) -> Tuple[Optional[str], float]:
+    for tag, rx, pts in CATALYST_REGEX_RULES:
+        m = rx.search(title)
+        if m:
+            # Negation guard within 24 chars before matched phrase (only skip/damp if not already a clean approval phrase)
+            before = title[max(0, m.start() - 26): m.start()].lower()
+            if tag not in ("regulatory_approval",) and re.search(r"\b(no|not|without|avoids?|cleared?|resolves?)\s*$", before.strip()):
+                return tag, round(-pts * 0.35, 2)
+            return tag, pts
+    return None, 0.0
+
 def fetch_company_fundamental_news(symbol: str, company_name: str, limit: int = 8) -> Dict[str, Any]:
     clean_name = re.sub(r"\s+(Ltd\.?|Limited)$", "", company_name, flags=re.I).strip()
     q = f'"{clean_name}" OR {symbol} NSE (results OR profit OR earnings OR order OR guidance OR SEBI OR USFDA OR dividend OR debt)'
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}&hl=en-IN&gl=IN&ceid=IN:en"
-    articles: List[Dict[str, str]] = []
+    articles: List[Dict[str, Any]] = []
     seen = set()
     try:
         r = requests.get(url, headers=HEADERS, timeout=8)
         if r.status_code == 200 and r.text:
             root = ET.fromstring(r.content)
-            for item in root.findall(".//item")[: limit * 2]:
+            for item in root.findall(".//item")[: limit * 4]:
                 title = _clean_text(item.findtext("title") or "")
                 pub = _clean_text(item.findtext("pubDate") or "")
                 link = (item.findtext("link") or "").strip()
@@ -68,52 +127,62 @@ def fetch_company_fundamental_news(symbol: str, company_name: str, limit: int = 
                 norm = " ".join(re.findall(r"[a-z0-9]+", title.lower())[:8])
                 if not title or norm in seen:
                     continue
-                if re.search(r"share price today|stock price today|live nse:|stock price & chart|share price, stock price", title, flags=re.I):
+                if NOISE_PATTERNS.search(title):
+                    continue
+                if not _is_relevant_to_company(title, symbol, company_name):
                     continue
                 seen.add(norm)
+                tag, impact = score_headline_catalyst(title)
                 articles.append({
                     "headline": title,
                     "source": source,
                     "published_at": pub[:16],
                     "url": link,
+                    "tag": tag or "General",
+                    "impact": impact,
                 })
                 if len(articles) >= limit:
                     break
     except Exception:
         pass
 
-    # Deterministic catalyst scoring on matched company news
-    catalyst_delta = 0.0
-    tags: List[str] = []
-    bull_hits: List[str] = []
-    bear_hits: List[str] = []
+    # Deduplicate by category: keep only the SINGLE strongest hit per category (stops 5x bonus/split spam!)
+    cat_best: Dict[str, Tuple[float, str]] = {}
     for a in articles:
-        low = a["headline"].lower()
-        if re.search(r"\brecord\b.{0,24}\b(profit|revenue|ebitda|sales)\b", low):
-            catalyst_delta += 3.5
-            tags.append("earnings_beat")
-            bull_hits.append(f"{a['headline'][:90]} ({a['source']})")
+        tag = a["tag"]
+        imp = float(a["impact"])
+        if tag == "General" or imp == 0:
             continue
-        for tag, phrases, delta in CATALYST_RULES:
-            if any(p in low for p in phrases):
-                # Simple negation guard
-                negated = bool(re.search(r"\b(no|not|without|avoids|cleared|resolves)\b.{0,22}(" + "|".join(re.escape(p) for p in phrases[:4]) + r")", low))
-                eff = -delta * 0.4 if negated else delta
-                catalyst_delta += eff
-                tags.append(tag)
-                if eff > 0:
-                    bull_hits.append(f"{a['headline'][:90]} ({a['source']})")
-                else:
-                    bear_hits.append(f"{a['headline'][:90]} ({a['source']})")
-                break
+        prev = cat_best.get(tag)
+        if prev is None or abs(imp) > abs(prev[0]):
+            cat_best[tag] = (imp, f"{a['headline'][:90]} ({a['source']})")
 
-    catalyst_delta = max(-10.0, min(10.0, round(catalyst_delta, 2)))
+    bull_cats = [(t, v) for t, v in cat_best.items() if v[0] > 0]
+    bear_cats = [(t, v) for t, v in cat_best.items() if v[0] < 0]
+    has_conflict = bool(bull_cats and bear_cats)
+
+    # Diminishing returns: primary + 0.45 * secondary
+    pos_sorted = sorted([v[0] for _, v in bull_cats], reverse=True)
+    neg_sorted = sorted([v[0] for _, v in bear_cats])
+    pos_sum = (pos_sorted[0] + 0.45 * sum(pos_sorted[1:])) if pos_sorted else 0.0
+    neg_sum = (neg_sorted[0] + 0.45 * sum(neg_sorted[1:])) if neg_sorted else 0.0
+    raw_delta = pos_sum + neg_sum
+    if has_conflict:
+        raw_delta *= 0.65
+
+    # Honest lexicon clamp [-5.0, +5.0]
+    catalyst_delta = max(-5.0, min(5.0, round(raw_delta, 2)))
+    tags = sorted(cat_best.keys())
+    if has_conflict:
+        tags.append("mixed_catalysts")
+
     return {
         "articles": articles,
         "catalyst_score_delta": catalyst_delta,
-        "catalyst_tags": sorted(set(tags)),
-        "bull_catalysts": bull_hits[:3],
-        "bear_catalysts": bear_hits[:3],
+        "catalyst_tags": tags,
+        "has_conflict": has_conflict,
+        "bull_catalysts": [v[1] for _, v in bull_cats][:3],
+        "bear_catalysts": [v[1] for _, v in bear_cats][:3],
     }
 
 def fetch_published_financials(symbol: str, fmp_key: str = "", av_key: str = "") -> Dict[str, Any]:
@@ -133,7 +202,6 @@ def fetch_published_financials(symbol: str, fmp_key: str = "", av_key: str = "")
         "red_flags": [],
     }
 
-    # 1. FMP Stable API: Real published quarterly/annual statements
     if fmp_key:
         try:
             k = urllib.parse.quote(fmp_key)
@@ -183,7 +251,6 @@ def fetch_published_financials(symbol: str, fmp_key: str = "", av_key: str = "")
                     out["net_debt_to_ebitda"] = _r2(nd_e)
                     if nd_e > 3.5:
                         out["red_flags"].append(f"High leverage (Net Debt/EBITDA {nd_e:.1f}x)")
-
                 if i1:
                     rev1 = float(i1.get("revenue") or 0)
                     pat1 = float(i1.get("netIncome") or 0)
@@ -193,13 +260,10 @@ def fetch_published_financials(symbol: str, fmp_key: str = "", av_key: str = "")
                     if pat1 > 0:
                         out["pat_yoy_pct"] = _r2(((pat0 - pat1) / pat1) * 100)
                     if rev0 > 0 and rev1 > 0:
-                        m0 = op0 / rev0
-                        m1 = op1 / rev1
-                        out["op_margin_delta_bps"] = round((m0 - m1) * 10000)
+                        out["op_margin_delta_bps"] = round((op0 / rev0 - op1 / rev1) * 10000)
         except Exception:
             pass
 
-    # 2. Alpha Vantage EARNINGS fallback for real quarterly EPS surprise vs estimates!
     if av_key and out["eps_surprise_pct"] is None:
         try:
             r = requests.get(
@@ -207,8 +271,7 @@ def fetch_published_financials(symbol: str, fmp_key: str = "", av_key: str = "")
                 timeout=9,
             )
             if r.status_code == 200:
-                j = r.json()
-                q_list = j.get("quarterlyEarnings") or []
+                q_list = r.json().get("quarterlyEarnings") or []
                 if q_list:
                     latest_q = q_list[0]
                     out["latest_quarter_reported"] = latest_q.get("reportedDate") or latest_q.get("fiscalDateEnding")
@@ -274,7 +337,6 @@ def synthesize_with_llm(
     return None
 
 def try_nse_filing_metadata(session: requests.Session, symbol: str) -> Optional[Dict[str, str]]:
-    """Best-effort official NSE filing date & audited/consolidated status (gracefully skips if blocked)."""
     try:
         r = session.get(
             f"https://www.nseindia.com/api/corporates-financial-results?index=equities&symbol={symbol}&period=Quarterly",
@@ -316,14 +378,15 @@ def enrich_symbol(symbol: str, name: str, nse_session: Optional[requests.Session
     )
 
     catalyst_delta = news["catalyst_score_delta"]
-    # Fold published financial quality flags directly into Fundamental News/Quality delta
+    has_fin_or_llm = bool(llm_out or fin["source"] != "UNAVAILABLE")
     if fin["ocf_to_pat"] is not None:
         catalyst_delta += 2.0 if fin["ocf_to_pat"] >= 0.9 else -2.5 if fin["ocf_to_pat"] < 0.5 else 0.0
     if fin["eps_surprise_pct"] is not None:
         catalyst_delta += 2.5 if fin["eps_surprise_pct"] >= 5 else -3.0 if fin["eps_surprise_pct"] <= -5 else 0.0
     if llm_out and isinstance(llm_out.get("catalyst_delta"), (int, float)):
-        catalyst_delta = 0.5 * catalyst_delta + 0.5 * max(-10.0, min(10.0, float(llm_out["catalyst_delta"])))
-    catalyst_delta = max(-12.0, min(12.0, round(catalyst_delta, 2)))
+        catalyst_delta = 0.35 * catalyst_delta + 0.65 * max(-10.0, min(10.0, float(llm_out["catalyst_delta"])))
+    clamp = 12.0 if has_fin_or_llm else 5.0
+    catalyst_delta = max(-clamp, min(clamp, round(catalyst_delta, 2)))
 
     return {
         "symbol": symbol,

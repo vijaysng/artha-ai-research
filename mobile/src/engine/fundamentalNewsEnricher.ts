@@ -1,9 +1,10 @@
-// On-Device Fundamental News & Published Financials Enricher (v3.2.0).
-// Directly feeds BOTH into Fundamental Analysis & Research view:
-//   1. Real company-specific Google News RSS (earnings, orders, guidance, SEBI, USFDA, debt, dividends).
-//   2. Published Financial Statements via FMP Stable API (Income + Balance Sheet + Cash Flow -> OCF/PAT, FCF, Interest Coverage, YoY growth).
-//   3. Alpha Vantage quarterly EPS surprise vs consensus estimates.
-//   4. Optional single-call Gemini/OpenAI synthesis of real headlines + published financials.
+// On-Device Fundamental News & Published Financials Enricher (v3.2.2).
+// Precision-hardened identically to pipeline/fundamental_enricher.py:
+//   - Strict word-boundary regex (fixes 'ban' inside 'urban'/'bank', 'fine' inside 'refined').
+//   - Domain-accurate USFDA rules (approval/VAI = bullish; observations/OAI/483 = bearish).
+//   - Bearish/caution priority (prevents 'loss swells; revenue jumps' from firing Earnings Beat).
+//   - Aggressive boilerplate filtering (IEPF, ex-dividend, postal ballot, forecasts, estimates).
+//   - Per-category dedup + diminishing returns + conflict damping + honest [-5, +5] lexicon clamp.
 import { LocalSettings } from "./localStore";
 
 export interface CompanyCatalystArticle {
@@ -12,7 +13,7 @@ export interface CompanyCatalystArticle {
   published_at: string;
   url: string;
   tag: string;
-  impact: number; // negative, neutral, or positive
+  impact: number;
 }
 
 export interface PublishedFinancialsDetail {
@@ -34,7 +35,7 @@ export interface PublishedFinancialsDetail {
 export interface FundamentalEnrichment {
   symbol: string;
   fetched_at: string;
-  catalyst_delta: number; // -12 .. +12 applied directly to Fundamental Score!
+  catalyst_delta: number;
   articles: CompanyCatalystArticle[];
   bull_catalysts: string[];
   bear_catalysts: string[];
@@ -46,14 +47,21 @@ export interface FundamentalEnrichment {
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
-const CATALYST_RULES: Array<[string, string[], number]> = [
-  ["Earnings Beat", ["beats estimates", "record profit", "profit jumps", "profit surges", "pat rises", "net profit up", "revenue jumps", "margin expands", "raises guidance"], 3.5],
-  ["Order / Expansion", ["order win", "wins order", "bagged order", "mega deal", "capex plan", "capacity expansion", "new contract", "strategic partnership", "acquisition"], 2.5],
-  ["Rating / Return", ["dividend", "buyback", "bonus issue", "rating upgrade", "upgrade", "outperform"], 2.0],
-  ["Earnings Miss", ["misses estimates", "profit falls", "profit drops", "pat falls", "net loss", "loss widens", "revenue falls", "margin pressure", "cuts guidance", "guidance cut"], -3.8],
-  ["Regulatory Risk", ["usfda", "form 483", "sebi order", "sebi notice", "penalty", "fine", "tax demand", "investigation", "fraud", "default", "downgrade", "downgraded"], -4.5],
-  ["Governance / Debt", ["auditor resigns", "cfo resigns", "ceo resigns", "pledge", "qip", "dilution", "stake sale", "promoters sell"], -3.2],
+const NOISE_RX =
+  /(share price today|stock price today|live nse:|stock price & chart|share price, stock price|postal ballot|iepf|unclaimed dividend|goes ex-dividend|trades ex-dividend|ex-dividend|record date|trading window|board meeting intimation|estimates\s*[–—-]|forecast\s*[—–-]|price target\s*[—–-]|prediction for 20\d\d|stock forecast|analyst predictions|results outlook|report preview|stocks to watch|stocks to buy|could enter large-cap|esg score)/i;
+
+// Priority order: bearish/caution checked BEFORE bullish!
+const CATALYST_RX_RULES: Array<[string, RegExp, number]> = [
+  ["Regulatory Risk", /\b(observations?\s+from\s+usfda|usfda\s+(observations?|warning\s+letter|import\s+alert|oai|action|refuses?|rejects?)|form\s*483|sebi\s+(order|notice|ban|penalty|fine|bars?|probe)|tax\s+demand|penalty|fraud|scam|default(?:s|ed|ing)?|insolvency|nclt|downgrad(?:e|ed|es|ing))\b/i, -3.5],
+  ["Earnings Miss", /\b(miss(?:es|ed)?\s+estimates?|profit\s+(falls?|drops?|slumps?|declines?|plunges?)|pat\s+(falls?|drops?|slumps?|declines?)|net\s+loss|loss\s+(widens?|swells?|expands?|jumps?)|revenue\s+(falls?|drops?|declines?)|margin\s+pressure|cuts?\s+guidance|guidance\s+cut|issues?\s+underlying.{0,25}earnings|concerns?\s+over.{0,20}earnings)\b/i, -3.2],
+  ["Governance / Debt", /\b(auditor\s+resigns?|cfo\s+resigns?|ceo\s+resigns?|md\s+resigns?|promoters?\s+sell\w*|stake\s+sale|pledge\s+invoked|high\s+pledge|qip|dilution)\b/i, -2.5],
+  ["USFDA Approval", /\b(final\s+usfda\s+approval|tentative\s+usfda\s+approval|usfda\s+approv(?:es|al)|secures?\s+vai|gets?\s+vai|eir\s+from\s+usfda|zero\s+observations?|no\s+observations?)\b/i, 2.5],
+  ["Earnings Beat", /\b(beat(?:s|ing)?\s+estimates?|exceed(?:s|ed)?\s+expectations?|record\b.{0,22}\b(profit|revenue|ebitda|sales)|(net\s+profit|pat)\s+(jumps?|surges?|rises?|soars?|doubles?)|profit\s+(jumps?|surges?|rises?|soars?)|margins?\s+expand(?:s|ed)?|rais(?:es|ed)\s+guidance|strong\s+q[1-4]\s+(earnings|results|profit))\b/i, 3.0],
+  ["Order / Expansion", /\b(order\s+win|wins?\s+order|bagged?\s+order|mega\s+deal|capex\s+plan|capacity\s+expansion|new\s+contract|buys?\s+\w+\s+firm|acquisition|acquires?)\b/i, 2.0],
+  ["Capital Return", /\b(buyback|interim\s+dividend|dividend\s+declared|dividend\s+hike|special\s+dividend|bonus\s+issue|stock\s+split|rating\s+upgrade|upgrades?\s+rating|raises?\s+target)\b/i, 1.5],
 ];
+
+const STOP_WORDS = new Set(["ltd", "limited", "india", "indian", "the", "of", "and", "company", "corp", "corporation", "industries", "holdings", "enterprises"]);
 
 function decode(s: string): string {
   return s
@@ -64,6 +72,13 @@ function decode(s: string): string {
     .replace(/&#39;|&apos;/g, "'")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function isRelevant(title: string, symbol: string, companyName: string): boolean {
+  const low = title.toLowerCase();
+  if (new RegExp(`\\b${symbol.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(low)) return true;
+  const tokens = (companyName.toLowerCase().match(/[a-z]{3,}/g) || []).filter((t) => !STOP_WORDS.has(t)).slice(0, 2);
+  return tokens.length === 0 ? true : tokens.some((t) => new RegExp(`\\b${t}`).test(low));
 }
 
 async function getJson(url: string, ms = 8500): Promise<any | null> {
@@ -90,13 +105,11 @@ export async function fetchCompanyCatalystNews(symbol: string, companyName: stri
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 7500);
   const articles: CompanyCatalystArticle[] = [];
-  const bull: string[] = [];
-  const bear: string[] = [];
-  let delta = 0;
+  const catBest: Record<string, { imp: number; text: string }> = {};
 
   try {
     const r = await fetch(`https://news.google.com/rss/search?q=${q}&hl=en-IN&gl=IN&ceid=IN:en`, { signal: ctrl.signal });
-    if (!r.ok) return { articles, delta, bull, bear };
+    if (!r.ok) return { articles, delta: 0, bull: [], bear: [] };
     const xml = await r.text();
     const seen = new Set<string>();
     const items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
@@ -106,39 +119,49 @@ export async function fetchCompanyCatalystNews(symbol: string, companyName: stri
       const url = decode((blk.match(/<link>([\s\S]*?)<\/link>/) || [])[1] || "");
       const src = decode((blk.match(/<source[^>]*>([\s\S]*?)<\/source>/) || [])[1] || "Google News");
       const key = title.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).slice(0, 8).join(" ");
-      if (!title || seen.has(key)) continue;
-      if (/share price today|stock price today|live nse:|stock price & chart|share price, stock price/i.test(title)) continue;
+      if (!title || seen.has(key) || NOISE_RX.test(title) || !isRelevant(title, symbol, companyName)) continue;
       seen.add(key);
 
-      const low = title.toLowerCase();
       let tag = "General";
       let impact = 0;
-      if (/\brecord\b.{0,24}\b(profit|revenue|ebitda|sales)\b/.test(low)) {
-        tag = "Earnings Beat";
-        impact = 3.5;
-        delta += impact;
-        bull.push(`${title.slice(0, 85)} (${src})`);
-      } else {
-        for (const [label, phrases, pts] of CATALYST_RULES) {
-          if (phrases.some((p) => low.includes(p))) {
-            const negated = /\b(no|not|without|avoids|cleared|resolves)\b/.test(low.slice(0, Math.max(0, low.indexOf(phrases.find((p) => low.includes(p)) || ""))));
-            impact = negated ? -pts * 0.4 : pts;
-            tag = label;
-            delta += impact;
-            if (impact > 0) bull.push(`${title.slice(0, 85)} (${src})`);
-            else bear.push(`${title.slice(0, 85)} (${src})`);
-            break;
-          }
+      for (const [label, rx, pts] of CATALYST_RX_RULES) {
+        const m = title.match(rx);
+        if (m && m.index != null) {
+          const before = title.slice(Math.max(0, m.index - 26), m.index).trim().toLowerCase();
+          const negated = label !== "USFDA Approval" && /\b(no|not|without|avoids?|cleared?|resolves?)$/.test(before);
+          tag = label;
+          impact = negated ? r2(-pts * 0.35) : pts;
+          break;
         }
       }
-      articles.push({ headline: title, source: src, published_at: pub, url, tag, impact: r2(impact) });
+      if (tag !== "General" && impact !== 0) {
+        if (!catBest[tag] || Math.abs(impact) > Math.abs(catBest[tag].imp)) {
+          catBest[tag] = { imp: impact, text: `${title.slice(0, 85)} (${src})` };
+        }
+      }
+      articles.push({ headline: title, source: src, published_at: pub, url, tag, impact });
       if (articles.length >= 8) break;
     }
   } catch {
   } finally {
     clearTimeout(t);
   }
-  return { articles, delta: Math.max(-10, Math.min(10, r2(delta))), bull: bull.slice(0, 3), bear: bear.slice(0, 3) };
+
+  const bulls = Object.values(catBest).filter((v) => v.imp > 0);
+  const bears = Object.values(catBest).filter((v) => v.imp < 0);
+  const posSorted = bulls.map((v) => v.imp).sort((a, b) => b - a);
+  const negSorted = bears.map((v) => v.imp).sort((a, b) => a - b);
+  const posSum = posSorted.length ? posSorted[0] + 0.45 * posSorted.slice(1).reduce((s, x) => s + x, 0) : 0;
+  const negSum = negSorted.length ? negSorted[0] + 0.45 * negSorted.slice(1).reduce((s, x) => s + x, 0) : 0;
+  let delta = posSum + negSum;
+  if (bulls.length && bears.length) delta *= 0.65;
+
+  return {
+    articles,
+    delta: Math.max(-5, Math.min(5, r2(delta))),
+    bull: bulls.map((v) => v.text).slice(0, 3),
+    bear: bears.map((v) => v.text).slice(0, 3),
+  };
 }
 
 export async function fetchPublishedFinancialsOnDevice(symbol: string, settings: LocalSettings): Promise<PublishedFinancialsDetail> {
@@ -242,6 +265,7 @@ export async function enrichStockFundamentals(
   ]);
 
   let delta = news.delta;
+  const hasFinOrLlm = Boolean(fin.source !== "UNAVAILABLE" || (settings.llmApiKey.trim() && settings.llmProvider !== "none"));
   if (fin.ocf_to_pat != null) delta += fin.ocf_to_pat >= 0.9 ? 2.0 : fin.ocf_to_pat < 0.5 ? -2.5 : 0;
   if (fin.eps_surprise_pct != null) delta += fin.eps_surprise_pct >= 5 ? 2.5 : fin.eps_surprise_pct <= -5 ? -3.0 : 0;
 
@@ -280,17 +304,18 @@ export async function enrichStockFundamentals(
       const match = raw.match(/\{[\s\S]*\}/);
       if (match) {
         const parsed = JSON.parse(match[0]);
-        if (typeof parsed.catalyst_delta === "number") delta = 0.5 * delta + 0.5 * Math.max(-10, Math.min(10, parsed.catalyst_delta));
+        if (typeof parsed.catalyst_delta === "number") delta = 0.35 * delta + 0.65 * Math.max(-10, Math.min(10, parsed.catalyst_delta));
         if (typeof parsed.summary === "string") llmSummary = parsed.summary;
         if (typeof parsed.earnings_bias === "string") earningsBias = parsed.earnings_bias;
       }
     } catch {}
   }
 
+  const clamp = hasFinOrLlm ? 12 : 5;
   return {
     symbol,
     fetched_at: new Date().toISOString(),
-    catalyst_delta: Math.max(-12, Math.min(12, r2(delta))),
+    catalyst_delta: Math.max(-clamp, Math.min(clamp, r2(delta))),
     articles: news.articles,
     bull_catalysts: news.bull,
     bear_catalysts: news.bear,
